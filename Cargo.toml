@@ -6,6 +6,7 @@ license = "MIT"
 
 [dependencies]
 macroquad = "0.4"
+fontdue = "=0.9.3"
 
 [package.metadata.android]
 package_name = "com.skymc.aetherion"
