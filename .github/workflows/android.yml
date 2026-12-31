@@ -1,0 +1,14 @@
+name: android
+on: [push, workflow_dispatch]
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rm -f Cargo.lock
+      - run: docker run --rm -v "$PWD":/root/src -w /root/src notfl3/cargo-apk cargo quad-apk build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aetherion-apk
+          path: target/android-artifacts/debug/apk/*.apk
+          if-no-files-found: error
