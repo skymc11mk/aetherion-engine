@@ -5,8 +5,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - run: rm -f Cargo.lock
-      - run: docker run --rm -v "$PWD":/root/src -w /root/src notfl3/cargo-apk cargo quad-apk build
+      - name: Build APK with a new Rust
+        run: |
+          docker run --rm -v "$PWD":/root/src -w /root/src notfl3/cargo-apk bash -c '
+            set -e
+            rustup toolchain install stable --profile minimal
+            rustup default stable
+            rustup target add armv7-linux-androideabi aarch64-linux-android
+            cargo install --git https://github.com/not-fl3/cargo-quad-apk --force
+            cargo quad-apk build
+          '
       - uses: actions/upload-artifact@v4
         with:
           name: aetherion-apk
