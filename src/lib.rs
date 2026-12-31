@@ -69,3 +69,4 @@ mod tests {
         assert!((s.entities[0].y - 4.0).abs() < 0.001);
     }
 }
+pub mod i18n;

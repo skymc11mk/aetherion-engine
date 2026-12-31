@@ -1,13 +1,16 @@
 # Aetherion Engine
-محرك ألعاب مفتوح المصدر بلغة Rust من SkyMC Studio. بدون إعلانات.
 
-## الموجود الآن
-- كيانات ومشهد وجاذبية وتصادم بسيط (2D)
+[العربية](README.ar.md) | [中文](README.zh.md)
 
-## الخطة
-1. نافذة ورسم 2D
-2. Android APK
-3. محرر المشاهد
-4. البرمجة بالعقد
-5. الصوت والرسوم المتحركة وواجهات UI
-6. 3D
+An open-source game engine written in Rust by SkyMC Studio. No ads.
+
+## Features
+- 2D entities, scene, gravity and collision
+- Android APK built with GitHub Actions
+
+## Roadmap
+1. Scene editor
+2. Visual scripting
+3. Audio, animation and UI
+4. Arabic and Chinese text inside games
+5. 3D
