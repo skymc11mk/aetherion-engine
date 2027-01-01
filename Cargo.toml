@@ -10,6 +10,8 @@ macroquad = "0.4"
 [package.metadata.android]
 package_name = "com.skymc.aetherion"
 label = "Aetherion Engine"
+res = "res"
+icon = "@mipmap/ic_launcher"
 android_version = 31
 target_sdk_version = 30
 build_targets = ["armv7-linux-androideabi", "aarch64-linux-android"]
