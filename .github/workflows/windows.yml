@@ -1,0 +1,13 @@
+name: windows
+on: [push, workflow_dispatch]
+jobs:
+  exe:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release
+      - uses: actions/upload-artifact@v4
+        with:
+          name: aetherion-windows
+          path: target/release/aetherion.exe
+          if-no-files-found: error

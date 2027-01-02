@@ -1,4 +1,5 @@
-use aetherion_engine::{level::{Kind, Level}, Entity, Scene};
+#![windows_subsystem = "windows"]
+use aetherion_engine::{level::{parse_code, to_code, Kind, Level, ACTION_WORDS, EVENT_WORDS}, Entity, Scene};
 use macroquad::prelude::*;
 
 #[cfg(target_os = "android")]
@@ -177,7 +178,11 @@ fn draw_cell(k: Kind, x: f32, y: f32, z: f32) {
     }
 }
 
-#[macroquad::main("Aetherion Engine")]
+fn window_conf() -> Conf {
+    Conf { window_title: "Aetherion Engine".to_owned(), window_width: 1440, window_height: 720, ..Default::default() }
+}
+
+#[macroquad::main(window_conf)]
 async fn main() {
     if let Ok(font) = load_ttf_font_from_bytes(include_bytes!("../assets/font.ttf")) {
         FONT.with(|f| { let _ = f.set(font); });
@@ -207,6 +212,8 @@ async fn main() {
     let (mut add_menu, mut show_left, mut show_right) = (false, true, true);
     let mut renaming: Option<String> = None;
     let mut blocked = false;
+    let mut code_mode = false;
+    let (mut code, mut code_error) = (String::new(), String::new());
     let (mut history, mut redo): (Vec<Level>, Vec<Level>) = (Vec::new(), Vec::new());
     let mut current = Level::default();
     let mut history_of = String::new();
@@ -350,6 +357,9 @@ async fn main() {
                     dir = 1.0;
                 }
             }
+            if is_key_down(KeyCode::Left) || is_key_down(KeyCode::A) { dir = -1.0; }
+            if is_key_down(KeyCode::Right) || is_key_down(KeyCode::D) { dir = 1.0; }
+            if is_key_down(KeyCode::Space) || is_key_down(KeyCode::Up) { jump = true; }
             let pl = &mut g.scene.entities[0];
             pl.vx = dir * g.speed as f32;
             let jumped = jump && pl.vy == 0.0;
@@ -605,24 +615,88 @@ async fn main() {
             }
             if scripting {
                 draw_rectangle(view.x, view.y, view.w, view.h, PANEL);
-                label("SCRIPT BLOCKS", view.x + u * 0.5, view.y + u, u * 0.8, GOLD);
-                let mut removed = None;
-                for (i, rule) in level.rules.iter_mut().enumerate() {
-                    let y = view.y + u * (1.5 + i as f32 * 1.35);
-                    let bw = view.w * 0.38;
-                    let when = format!("WHEN {}", EVENTS[rule.0.clamp(0, 3) as usize]);
-                    let act = format!("DO {}", ACTIONS[rule.1.clamp(0, 5) as usize]);
-                    if button(view.x + u * 0.3, y, bw, u * 1.25, &when, true) { rule.0 = (rule.0 + 1) % 4; status = "Not saved"; }
-                    if button(view.x + u * 0.3 + bw, y, view.w * 0.44, u * 1.25, &act, false) { rule.1 = (rule.1 + 1) % 6; status = "Not saved"; }
-                    if button(view.right() - u * 1.6, y, u * 1.4, u * 1.25, "X", false) { removed = Some(i); }
+                let half = u * 3.4;
+                if button(view.x + u * 0.3, view.y + 4.0, half, u * 1.1, "NODES", !code_mode) {
+                    code_mode = false;
+                    macroquad::miniquad::window::show_keyboard(false);
                 }
-                if let Some(i) = removed { level.rules.remove(i); }
-                let y = view.bottom() - u * 1.6;
-                if level.rules.len() < 6 && button(view.x + u * 0.3, y, view.w * 0.5, u * 1.4, "+ ADD BLOCK", false) {
-                    level.rules.push((1, 0));
-                    status = "Not saved";
+                if button(view.x + u * 0.3 + half, view.y + 4.0, half, u * 1.1, "CODE", code_mode) {
+                    code_mode = true;
+                    code = to_code(&level.rules);
+                    code_error.clear();
+                    while get_char_pressed().is_some() {}
                 }
-                if button(view.right() - u * 4.3, y, u * 4.0, u * 1.4, "CLOSE", true) { scripting = false; }
+                if button(view.right() - u * 3.4, view.y + 4.0, u * 3.2, u * 1.1, "CLOSE", false) {
+                    scripting = false;
+                    macroquad::miniquad::window::show_keyboard(false);
+                }
+
+                if code_mode {
+                    let old = code.clone();
+                    while let Some(c) = get_char_pressed() {
+                        let c = c.to_ascii_lowercase();
+                        if c.is_ascii_alphanumeric() || " _:".contains(c) { code.push(c); }
+                    }
+                    if is_key_pressed(KeyCode::Enter) { code.push('\n'); }
+                    if is_key_pressed(KeyCode::Backspace) { code.pop(); }
+
+                    for (n, line) in code.split('\n').enumerate().take(7) {
+                        let y = view.y + u * (2.0 + n as f32 * 0.65);
+                        label(&format!("{}", n + 1), view.x + u * 0.4, y, u * 0.6, GRAY);
+                        label(line, view.x + u * 1.3, y, u * 0.65, WHITE);
+                    }
+                    let ok = code_error.is_empty();
+                    label(if ok { "No errors" } else { &code_error }, view.x + u * 0.4, view.bottom() - u * 3.8, u * 0.6, if ok { GREEN } else { RED });
+
+                    let w = view.w / 6.0;
+                    let words = ["on"].iter().chain(EVENT_WORDS.iter()).chain(ACTION_WORDS.iter());
+                    for (n, word) in words.enumerate() {
+                        let y = view.bottom() - u * 3.4 + (n / 6) as f32 * u * 1.1;
+                        if button(view.x + (n % 6) as f32 * w, y, w, u * 1.1, word, false) {
+                            if !code.is_empty() && !code.ends_with([' ', '\n']) { code.push(' '); }
+                            code.push_str(word);
+                            code.push(' ');
+                        }
+                    }
+                    let y = view.bottom() - u * 1.2;
+                    if button(view.x + w * 5.0, y - u * 1.1, w, u * 1.1, "NEW LINE", false) { code.push('\n'); }
+                    if button(view.x, y, w * 2.0, u * 1.1, "DEL WORD", false) {
+                        let keep = code.trim_end().rfind([' ', '\n']).map_or(0, |p| p + 1);
+                        code.truncate(keep);
+                    }
+                    if button(view.x + w * 2.0, y, w * 2.0, u * 1.1, "KEYBOARD", false) {
+                        macroquad::miniquad::window::show_keyboard(true);
+                    }
+                    if code != old {
+                        match parse_code(&code) {
+                            Ok(rules) => {
+                                level.rules = rules;
+                                code_error.clear();
+                                status = "Not saved";
+                            }
+                            Err(e) => code_error = e,
+                        }
+                    }
+                } else {
+                    let mut removed = None;
+                    for (i, rule) in level.rules.iter_mut().enumerate() {
+                        let y = view.y + u * (1.6 + i as f32 * 1.3);
+                        let (ax, bx, bw) = (view.x + u * 0.3, view.x + view.w * 0.5, view.w * 0.32);
+                        let when = format!("WHEN {}", EVENTS[rule.0.clamp(0, 3) as usize]);
+                        let act = format!("DO {}", ACTIONS[rule.1.clamp(0, 5) as usize]);
+                        draw_line(ax + bw, y + u * 0.6, bx, y + u * 0.6, 4.0, GOLD);
+                        if button(ax, y, bw, u * 1.2, &when, true) { rule.0 = (rule.0 + 1) % 4; status = "Not saved"; }
+                        if button(bx, y, bw, u * 1.2, &act, false) { rule.1 = (rule.1 + 1) % 6; status = "Not saved"; }
+                        draw_circle(ax + bw, y + u * 0.6, u * 0.18, GOLD);
+                        draw_circle(bx, y + u * 0.6, u * 0.18, SKYBLUE);
+                        if button(view.right() - u * 1.6, y, u * 1.4, u * 1.2, "X", false) { removed = Some(i); }
+                    }
+                    if let Some(i) = removed { level.rules.remove(i); }
+                    if level.rules.len() < 6 && button(view.x + u * 0.3, view.bottom() - u * 1.5, view.w * 0.5, u * 1.3, "+ ADD NODE", false) {
+                        level.rules.push((1, 0));
+                        status = "Not saved";
+                    }
+                }
             }
 
             if add_menu {

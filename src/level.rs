@@ -146,6 +146,55 @@ impl Level {
     }
 }
 
+pub const EVENT_WORDS: [&str; 4] = ["start", "coin", "jump", "stomp"];
+pub const ACTION_WORDS: [&str; 6] = ["faster", "slower", "high_jump", "low_gravity", "bounce", "win"];
+
+/// Script blocks written as text, one `on <event> <action>` per line.
+pub fn to_code(rules: &[(i32, i32)]) -> String {
+    rules
+        .iter()
+        .map(|&(e, a)| format!("on {} {}\n", EVENT_WORDS[e.clamp(0, 3) as usize], ACTION_WORDS[a.clamp(0, 5) as usize]))
+        .collect()
+}
+
+pub fn parse_code(text: &str) -> Result<Vec<(i32, i32)>, String> {
+    let mut rules = Vec::new();
+    for (n, line) in text.lines().enumerate() {
+        let line = line.replace(':', " ");
+        let words: Vec<&str> = line.split_whitespace().collect();
+        if words.is_empty() {
+            continue;
+        }
+        let fail = |why: &str| Err(format!("Line {}: {why}", n + 1));
+        if words.len() != 3 || words[0] != "on" {
+            return fail("write: on <event> <action>");
+        }
+        let Some(e) = EVENT_WORDS.iter().position(|w| *w == words[1]) else {
+            return fail("unknown event (start, coin, jump, stomp)");
+        };
+        let Some(a) = ACTION_WORDS.iter().position(|w| *w == words[2]) else {
+            return fail("unknown action");
+        };
+        if rules.len() == 6 {
+            return fail("6 rules at most");
+        }
+        rules.push((e as i32, a as i32));
+    }
+    Ok(rules)
+}
+
+#[cfg(test)]
+mod code_tests {
+    use super::*;
+
+    #[test]
+    fn code_round_trip_and_errors() {
+        let rules = vec![(1, 0), (2, 4)];
+        assert_eq!(parse_code(&to_code(&rules)), Ok(rules));
+        assert!(parse_code("on coin fly").unwrap_err().starts_with("Line 1"));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
