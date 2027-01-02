@@ -10,16 +10,38 @@ struct Game {
     scene: Scene,
     coins: Vec<(i32, i32)>,
     dirs: Vec<f32>,
+    speed: i32,
+    jump: i32,
 }
 
 impl Game {
     fn new(level: &Level) -> Self {
         Self {
+            speed: level.speed,
+            jump: level.jump,
             scene: level.scene(),
             coins: level.cells_of(Kind::Coin).collect(),
             dirs: level.cells_of(Kind::Enemy).map(|_| -1.0).collect(),
         }
     }
+}
+
+fn slot_path(slot: usize) -> String {
+    if slot == 1 {
+        format!("{DIR}/level.txt")
+    } else {
+        format!("{DIR}/level{slot}.txt")
+    }
+}
+
+fn load(slot: usize) -> Level {
+    std::fs::read_to_string(slot_path(slot))
+        .map(|t| Level::from_text(&t))
+        .unwrap_or_default()
+}
+
+fn save(slot: usize, level: &Level) -> bool {
+    std::fs::create_dir_all(DIR).is_ok() && std::fs::write(slot_path(slot), level.to_text()).is_ok()
 }
 
 fn color(k: Kind) -> Color {
@@ -51,10 +73,8 @@ fn button(col: usize, row: usize, label: &str, active: bool) -> bool {
 
 #[macroquad::main("Aetherion Engine")]
 async fn main() {
-    let path = format!("{DIR}/level.txt");
-    let mut level = std::fs::read_to_string(&path)
-        .map(|t| Level::from_text(&t))
-        .unwrap_or_default();
+    let mut slot = 1;
+    let mut level = load(slot);
     let mut game: Option<Game> = None;
     let mut tool = 0;
     let mut cam = 0.0_f32;
@@ -63,7 +83,7 @@ async fn main() {
 
     loop {
         let u = screen_width() / 10.0;
-        let top = 50.0 + screen_width() / 4.0 + 16.0;
+        let top = 50.0 + 3.0 * (screen_width() / 8.0 + 6.0);
         clear_background(Color::from_rgba(12, 12, 28, 255));
 
         if let Some(g) = &mut game {
@@ -79,9 +99,9 @@ async fn main() {
                 }
             }
             let p = &mut g.scene.entities[0];
-            p.vx = dir * level.speed as f32;
+            p.vx = dir * g.speed as f32;
             if jump && p.vy == 0.0 {
-                p.vy = -(level.jump as f32);
+                p.vy = -(g.jump as f32);
             }
             for (i, d) in g.dirs.iter().enumerate() {
                 g.scene.entities[i + 1].vx = *d * 2.0;
@@ -97,7 +117,26 @@ async fn main() {
             let touching = |(x, y): (i32, i32)| {
                 (p.x - x as f32).abs() < 0.8 && (p.y - y as f32).abs() < 0.8
             };
+            let before = g.coins.len();
             g.coins.retain(|c| !touching(*c));
+            let taken = (before - g.coins.len()) as i32;
+            match level.coin_rule {
+                1 => g.speed += taken,
+                2 => g.jump += taken,
+                _ => {}
+            }
+            // Landing on an enemy from above
+            if level.stomp == 1 && p.vy > 0.0 {
+                let found = (0..g.dirs.len()).find(|&i| {
+                    let e = &g.scene.entities[i + 1];
+                    p.overlaps(e) && p.y < e.y - 0.3
+                });
+                if let Some(i) = found {
+                    g.dirs.remove(i);
+                    g.scene.entities.remove(i + 1);
+                    g.scene.entities[0].vy = -10.0;
+                }
+            }
             let hit = g.scene.entities[1..=g.dirs.len()].iter().any(|e| p.overlaps(e));
             let won = g.coins.is_empty() && level.cells_of(Kind::Goal).any(touching);
             message = format!("Coins left: {}", g.coins.len());
@@ -152,6 +191,7 @@ async fn main() {
         let running = game.is_some();
         if button(0, 0, if running { "STOP" } else { "PLAY" }, running) {
             game = if running { None } else { Some(Game::new(&level)) };
+            message = String::from(if running { "Edit mode" } else { "Go!" });
             cam = 0.0;
         }
         if !running {
@@ -159,8 +199,7 @@ async fn main() {
                 tool = (tool + 1) % Kind::ALL.len();
             }
             if button(2, 0, "SAVE", false) {
-                let ok = std::fs::create_dir_all(DIR).is_ok()
-                    && std::fs::write(&path, level.to_text()).is_ok();
+                let ok = save(slot, &level);
                 message = String::from(if ok { "Saved" } else { "Save failed" });
             }
             if button(3, 0, if confirm_clear { "SURE?" } else { "CLEAR" }, confirm_clear) {
@@ -180,6 +219,26 @@ async fn main() {
             }
             if button(3, 1, &format!("JMP {}", level.jump), false) {
                 level.jump = if level.jump >= 19 { 11 } else { level.jump + 2 };
+            }
+        }
+        if game.is_none() {
+            if button(0, 2, &format!("LVL {slot}"), false) {
+                // Saves the level you leave, then opens the next one
+                if save(slot, &level) {
+                    slot = slot % 5 + 1;
+                    level = load(slot);
+                    cam = 0.0;
+                    message = format!("Level {slot}");
+                } else {
+                    message = String::from("Save failed");
+                }
+            }
+            let rule = ["COIN:-", "COIN:SPD", "COIN:JMP"][level.coin_rule.clamp(0, 2) as usize];
+            if button(1, 2, rule, level.coin_rule != 0) {
+                level.coin_rule = (level.coin_rule + 1) % 3;
+            }
+            if button(2, 2, "STOMP", level.stomp == 1) {
+                level.stomp = 1 - level.stomp;
             }
         }
         next_frame().await

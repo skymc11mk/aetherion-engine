@@ -30,13 +30,17 @@ pub struct Level {
     pub cells: BTreeMap<(i32, i32), Kind>,
     pub speed: i32,
     pub jump: i32,
+    /// Rule when a coin is taken: 0 nothing, 1 faster, 2 higher jump
+    pub coin_rule: i32,
+    /// Rule: 1 means landing on an enemy removes it
+    pub stomp: i32,
 }
 
 impl Default for Level {
     fn default() -> Self {
         let mut cells: BTreeMap<_, _> = (0..40).map(|x| ((x, 16), Kind::Block)).collect();
         cells.insert((2, 15), Kind::Player);
-        Self { cells, speed: 5, jump: 15 }
+        Self { cells, speed: 5, jump: 15, coin_rule: 0, stomp: 0 }
     }
 }
 
@@ -67,7 +71,10 @@ impl Level {
     }
 
     pub fn to_text(&self) -> String {
-        let mut s = format!("speed {}\njump {}\n", self.speed, self.jump);
+        let mut s = format!(
+            "speed {}\njump {}\ncoin {}\nstomp {}\n",
+            self.speed, self.jump, self.coin_rule, self.stomp
+        );
         for ((x, y), k) in &self.cells {
             s.push_str(&format!("{} {x} {y}\n", k.name()));
         }
@@ -75,7 +82,7 @@ impl Level {
     }
 
     pub fn from_text(text: &str) -> Self {
-        let mut level = Self { cells: BTreeMap::new(), speed: 5, jump: 15 };
+        let mut level = Self { cells: BTreeMap::new(), speed: 5, jump: 15, coin_rule: 0, stomp: 0 };
         for line in text.lines() {
             let mut p = line.split_whitespace();
             let word = p.next().unwrap_or("");
@@ -83,6 +90,8 @@ impl Level {
             let b: Option<i32> = p.next().and_then(|v| v.parse().ok());
             match (word, a, b) {
                 ("speed", Some(v), _) => level.speed = v,
+                ("coin", Some(v), None) => level.coin_rule = v,
+                ("stomp", Some(v), None) => level.stomp = v,
                 ("jump", Some(v), _) => level.jump = v,
                 (_, Some(x), Some(y)) => {
                     if let Some(k) = Kind::ALL.iter().find(|k| k.name() == word) {
