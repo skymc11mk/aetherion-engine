@@ -6,9 +6,9 @@ const DIR: &str = "/data/data/com.skymc.aetherion/files";
 #[cfg(not(target_os = "android"))]
 const DIR: &str = ".";
 
-const PANEL: Color = Color::new(0.13, 0.13, 0.14, 1.0);
-const BTN: Color = Color::new(0.22, 0.22, 0.24, 1.0);
-const ACCENT: Color = Color::new(0.22, 0.45, 0.75, 1.0);
+const PANEL: Color = Color::new(0.07, 0.08, 0.13, 1.0);
+const BTN: Color = Color::new(0.12, 0.14, 0.22, 1.0);
+const ACCENT: Color = Color::new(0.70, 0.48, 0.06, 1.0);
 
 #[derive(PartialEq)]
 enum Page { Projects, NewProject, Editor }
@@ -131,10 +131,21 @@ fn round(r: Rect, c: Color) {
 
 fn button(x: f32, y: f32, w: f32, h: f32, s: &str, on: bool) -> bool {
     let r = Rect::new(x + 2.0, y + 2.0, w - 4.0, h - 4.0);
-    round(r, if on { ACCENT } else { BTN });
+    round(r, if on { GOLD } else { Color::new(0.24, 0.29, 0.44, 1.0) });
+    round(Rect::new(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0), if on { ACCENT } else { BTN });
     let size = (r.h * 0.6).min(r.w * 1.5 / s.len().max(1) as f32);
     label(s, r.x + size * 0.3, r.y + r.h / 2.0 + size * 0.3, size, WHITE);
     is_mouse_button_pressed(MouseButton::Left) && r.contains(mouse_position().into())
+}
+
+/// Icon on top, small name under it, so they never overlap.
+fn tool_button(x: f32, w: f32, h: f32, n: usize, text: &str, on: bool) -> bool {
+    let hit = button(x, 0.0, w, h, "", on);
+    let s = h * 0.38;
+    icon(n, x + w / 2.0 - s / 2.0, h * 0.17, s);
+    let size = h * 0.27;
+    label(text, x + w / 2.0 - text.len() as f32 * size * 0.28, h * 0.84, size, WHITE);
+    hit
 }
 
 fn color(k: Kind) -> Color {
@@ -193,6 +204,9 @@ async fn main() {
     let mut last = Vec2::ZERO;
     let mut status = "";
     let mut scripting = false;
+    let (mut add_menu, mut show_left, mut show_right) = (false, true, true);
+    let mut renaming: Option<String> = None;
+    let mut blocked = false;
     let (mut history, mut redo): (Vec<Level>, Vec<Level>) = (Vec::new(), Vec::new());
     let mut current = Level::default();
     let mut history_of = String::new();
@@ -201,7 +215,7 @@ async fn main() {
         let (sw, sh) = (screen_width(), screen_height());
         let u = sh / 14.0;
         let mouse: Vec2 = mouse_position().into();
-        clear_background(Color::new(0.09, 0.09, 0.1, 1.0));
+        clear_background(Color::new(0.035, 0.045, 0.085, 1.0));
 
         if get_time() < 1.8 {
             draw_logo(sw / 2.0 - u * 1.5, sh / 2.0 - u * 4.5, u * 3.0);
@@ -212,7 +226,12 @@ async fn main() {
         }
 
         if page == Page::Projects {
+            for i in 0..14 {
+                let t = i as f32 / 14.0;
+                draw_rectangle(0.0, sh * t, sw, sh / 14.0 + 1.0, Color::new(0.03 + 0.05 * t, 0.04 + 0.02 * t, 0.09 + 0.09 * t, 1.0));
+            }
             draw_rectangle(0.0, 0.0, sw, u * 2.4, PANEL);
+            draw_rectangle(0.0, u * 2.4, sw, 3.0, GOLD);
             draw_logo(u * 0.4, u * 0.2, u * 2.0);
             label("AETHERION ENGINE", u * 2.8, u * 1.25, u, GOLD);
             label("SkyMC Studio  |  Your projects", u * 2.8, u * 2.05, u * 0.6, GRAY);
@@ -272,7 +291,13 @@ async fn main() {
                 }
             }
         } else if page == Page::NewProject {
-            label("Project name:", u, u * 1.5, u, WHITE);
+            label(if renaming.is_some() { "New name:" } else { "Project name:" }, u, u * 1.5, u, WHITE);
+            while let Some(c) = get_char_pressed() {
+                if (c.is_ascii_alphanumeric() || c == ' ') && name.len() < 18 { name.push(c.to_ascii_uppercase()); }
+            }
+            if button(sw - u * 7.0, u * 0.6, u * 6.6, u * 1.5, "PHONE KEYBOARD", false) {
+                macroquad::miniquad::window::show_keyboard(true);
+            }
             label(&format!("{name}_"), u, u * 3.0, u * 1.2, SKYBLUE);
             let w = sw / 10.0;
             for (row, keys) in ["1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"].iter().enumerate() {
@@ -283,18 +308,32 @@ async fn main() {
                 }
             }
             let y = u * 11.0;
-            if button(0.0, y, w * 2.5, u * 1.8, "CANCEL", false) { page = Page::Projects; }
+            if button(0.0, y, w * 2.5, u * 1.8, "CANCEL", false) {
+                macroquad::miniquad::window::show_keyboard(false);
+                page = match renaming.take() { Some(old) => { name = old; Page::Editor } None => Page::Projects };
+            }
             if button(w * 2.5, y, w * 3.5, u * 1.8, "SPACE", false) && !name.is_empty() { name.push(' '); }
             if button(w * 6.0, y, w * 1.5, u * 1.8, "DEL", false) { name.pop(); }
             let free = !name.trim().is_empty() && !list.iter().any(|p| p == name.trim());
             if button(w * 7.5, y, w * 2.5, u * 1.8, "CREATE", free) && free {
                 name = name.trim().to_string();
-                level = Level::default();
-                save(&name, &level);
+                macroquad::miniquad::window::show_keyboard(false);
+                if let Some(old) = renaming.take() {
+                    if std::fs::rename(file(&old), file(&name)).is_ok() {
+                        status = "Renamed";
+                    } else {
+                        name = old;
+                        status = "Rename failed";
+                    }
+                } else {
+                    level = Level::default();
+                    save(&name, &level);
+                    selected = None;
+                    cam = vec2(0.0, 5.0);
+                    status = "Created";
+                }
                 list = projects();
-                selected = None;
-                cam = vec2(0.0, 5.0);
-                status = "Created";
+                picked = None;
                 page = Page::Editor;
             }
         } else if let Some(g) = &mut game {
@@ -399,7 +438,7 @@ async fn main() {
                 if history.len() > 50 { history.remove(0); }
                 redo.clear();
             }
-            let (left, right, top, bottom) = (sw * 0.19, sw * 0.77, u * 1.5, sh - u * 1.5);
+            let (left, right, top, bottom) = (if show_left { sw * 0.17 } else { 0.0 }, if show_right { sw * 0.79 } else { sw }, u * 1.5, sh - u * 1.7);
             let view = Rect::new(left, top, right - left, bottom - top);
             let z = u * zoom;
             let on_zoom = mouse.x > right - u * 3.2 && mouse.y < top + u * 1.4;
@@ -433,7 +472,13 @@ async fn main() {
                 pinch = None;
             }
             let z = u * zoom;
-            if !scripting && !gesture && view.contains(mouse) && !on_zoom && is_mouse_button_down(MouseButton::Left) {
+            // A touch that began on a menu must not paint after the menu closes
+            if !is_mouse_button_down(MouseButton::Left) {
+                blocked = false;
+            } else if scripting || add_menu {
+                blocked = true;
+            }
+            if !blocked && !gesture && view.contains(mouse) && !on_zoom && is_mouse_button_down(MouseButton::Left) {
                 let w = (mouse - vec2(left, top)) / z + cam;
                 let cell = (w.x.floor() as i32, w.y.floor() as i32);
                 if tool == 0 && is_mouse_button_pressed(MouseButton::Left) {
@@ -475,40 +520,42 @@ async fn main() {
             if !scripting && button(right - u * 3.2, top, u * 1.6, u * 1.4, "-", false) { zoom = (zoom - 0.2).max(0.4); }
             if !scripting && button(right - u * 1.6, top, u * 1.6, u * 1.4, "+", false) { zoom = (zoom + 0.2).min(2.0); }
 
-            if button(0.0, 0.0, left, top, "      PROJECTS", false) {
+            draw_logo(u * 0.15, u * 0.15, u * 1.2);
+            if button(u * 1.5, 0.0, u * 2.4, top, "< BACK", false) {
                 save(&name, &level);
+                list = projects();
                 page = Page::Projects;
             }
-            draw_logo(u * 0.25, u * 0.15, u * 1.2);
-            for (i, t) in ["    SELECT", "    PAINT", "    ERASE", "    HAND"].iter().enumerate() {
-                if button(left + i as f32 * u * 2.6, 0.0, u * 2.6, top, t, tool == i) { tool = i; }
-                icon(i, left + i as f32 * u * 2.6 + u * 0.25, u * 0.5, u * 0.45);
+            for (i, t) in ["SELECT", "PAINT", "ERASE", "HAND"].iter().enumerate() {
+                if tool_button(u * (4.2 + i as f32 * 1.75), u * 1.75, top, i, t, tool == i) { tool = i; }
             }
-            label(&format!("{name}  {status}"), left + 10.0, bottom - 10.0, u * 0.55, GRAY);
-            let ux = left + u * 10.6;
-            if button(ux, 0.0, u * 2.4, top, "    UNDO", false) {
+            if tool_button(u * 11.5, u * 1.75, top, 4, "UNDO", false) {
                 if let Some(old) = history.pop() {
                     redo.push(std::mem::replace(&mut current, old.clone()));
                     level = old;
                     status = "Undone";
                 }
             }
-            if button(ux + u * 2.4, 0.0, u * 2.4, top, "    REDO", false) {
+            if tool_button(u * 13.25, u * 1.75, top, 5, "REDO", false) {
                 if let Some(next) = redo.pop() {
                     history.push(std::mem::replace(&mut current, next.clone()));
                     level = next;
                     status = "Redone";
                 }
             }
-            icon(4, ux + u * 0.25, u * 0.5, u * 0.45);
-            icon(5, ux + u * 2.65, u * 0.5, u * 0.45);
-            if button(sw - u * 6.0, 0.0, u * 3.0, top, "    SAVE", false) {
+            label(status, left + 10.0, bottom - 10.0, u * 0.55, GRAY);
+            if button(u * 15.4, 0.0, u * 7.0, top, &format!("{name}  (rename)"), false) {
+                save(&name, &level);
+                renaming = Some(name.clone());
+                name.clear();
+                page = Page::NewProject;
+            }
+            if tool_button(sw - u * 4.4, u * 2.1, top, 6, "SAVE", false) {
                 status = if save(&name, &level) { "Saved" } else { "Save failed" };
             }
-            if button(sw - u * 3.0, 0.0, u * 3.0, top, "    PLAY", true) { game = Some(Game::new(&level)); }
-            icon(6, sw - u * 5.7, u * 0.5, u * 0.45);
-            icon(7, sw - u * 2.7, u * 0.5, u * 0.45);
+            if tool_button(sw - u * 2.2, u * 2.2, top, 7, "PLAY", true) { game = Some(Game::new(&level)); }
 
+            if show_left {
             label("SCENE", u * 0.3, top + u * 0.8, u * 0.7, SKYBLUE);
             let items: Vec<_> = level.cells.iter().filter(|(_, k)| **k != Kind::Block).map(|(c, k)| (*c, *k)).collect();
             for (i, (c, k)) in items.iter().enumerate().take(9) {
@@ -518,8 +565,10 @@ async fn main() {
                 }
             }
 
+            }
+            if show_right {
             let (x, w) = (right + 3.0, sw - right - 3.0);
-            let row = |i: f32| top + u * (1.2 + i * 1.3);
+            let row = |i: f32| top + u * (1.1 + i * 1.08);
             label("INSPECTOR", x + u * 0.3, top + u * 0.8, u * 0.7, SKYBLUE);
             if let Some((cx, cy)) = selected.filter(|c| level.cells.contains_key(c)) {
                 let k = level.cells[&(cx, cy)];
@@ -533,26 +582,27 @@ async fn main() {
                         selected = Some(to);
                     }
                 }
-                if k != Kind::Player && button(x, row(2.2), w, u * 1.2, "DELETE", false) {
+                if k != Kind::Player && button(x, row(2.2), w, u * 1.0, "DELETE", false) {
                     level.cells.remove(&(cx, cy));
                 }
-                if button(x, row(3.4), w, u * 1.2, "DONE", false) { selected = None; }
+                if button(x, row(3.4), w, u * 1.0, "DONE", false) { selected = None; }
             } else {
-                if button(x, row(0.0), w, u * 1.2, &format!("SPEED {}", level.speed), false) {
+                if button(x, row(0.0), w, u * 1.0, &format!("SPEED {}", level.speed), false) {
                     level.speed = if level.speed >= 9 { 3 } else { level.speed + 1 };
                 }
-                if button(x, row(1.0), w, u * 1.2, &format!("JUMP {}", level.jump), false) {
+                if button(x, row(1.0), w, u * 1.0, &format!("JUMP {}", level.jump), false) {
                     level.jump = if level.jump >= 19 { 11 } else { level.jump + 2 };
                 }
                 let title = format!("SCRIPTS ({})", level.rules.len());
-                if button(x, row(2.0), w, u * 1.2, &title, scripting) { scripting = !scripting; }
+                if button(x, row(2.0), w, u * 1.0, &title, scripting) { scripting = !scripting; }
                 label("GAME UI", x + u * 0.3, row(4.0) + u * 0.8, u * 0.6, SKYBLUE);
                 for (i, (bit, text)) in [(1, "COINS"), (2, "TIMER"), (4, "TITLE")].iter().enumerate() {
-                    if button(x, row(4.8 + i as f32 * 0.9), w, u * 1.1, text, level.ui & bit != 0) { level.ui ^= bit; status = "Not saved"; }
+                    if button(x, row(4.8 + i as f32 * 0.9), w, u * 0.95, text, level.ui & bit != 0) { level.ui ^= bit; status = "Not saved"; }
                 }
-                if button(x, row(3.0), w, u * 1.2, "STOMP", level.stomp == 1) { level.stomp = 1 - level.stomp; }
+                if button(x, row(3.0), w, u * 1.0, "STOMP", level.stomp == 1) { level.stomp = 1 - level.stomp; }
             }
 
+            }
             if scripting {
                 draw_rectangle(view.x, view.y, view.w, view.h, PANEL);
                 label("SCRIPT BLOCKS", view.x + u * 0.5, view.y + u, u * 0.8, GOLD);
@@ -575,15 +625,36 @@ async fn main() {
                 if button(view.right() - u * 4.3, y, u * 4.0, u * 1.4, "CLOSE", true) { scripting = false; }
             }
 
-            for (i, k) in Kind::ALL.iter().enumerate() {
-                let bw = sw / 10.0;
-                let bx = i as f32 * bw;
-                if button(bx, bottom, bw, sh - bottom, k.name(), kind == *k) {
-                    kind = *k;
-                    tool = 1;
+            if add_menu {
+                let r = Rect::new(view.x + u * 0.4, view.bottom() - u * 6.2, u * 15.0, u * 6.0);
+                round(r, GOLD);
+                round(Rect::new(r.x + 2.0, r.y + 2.0, r.w - 4.0, r.h - 4.0), PANEL);
+                label("ADD OBJECT", r.x + u * 0.4, r.y + u * 0.8, u * 0.65, GOLD);
+                for (i, k) in Kind::ALL.iter().enumerate() {
+                    let b = Rect::new(r.x + 8.0 + (i % 5) as f32 * u * 2.95, r.y + u * 1.1 + (i / 5) as f32 * u * 2.4, u * 2.85, u * 2.3);
+                    if button(b.x, b.y, b.w, b.h, "", kind == *k) {
+                        kind = *k;
+                        tool = 1;
+                        add_menu = false;
+                    }
+                    draw_cell(*k, b.x + b.w / 2.0 - u * 0.5, b.y + u * 0.3, u);
+                    label(k.name(), b.x + u * 0.4, b.bottom() - u * 0.25, u * 0.55, WHITE);
                 }
-                draw_cell(*k, bx + bw - u * 0.75, bottom + 8.0, u * 0.55);
             }
+
+            let (dy, dh) = (bottom + 4.0, sh - bottom - 6.0);
+            if button(u * 0.2, dy, u * 4.2, dh, "+ ADD", add_menu) {
+                add_menu = !add_menu;
+                scripting = false;
+            }
+            draw_cell(kind, u * 4.7, dy + dh / 2.0 - u * 0.45, u * 0.9);
+            label(kind.name(), u * 5.9, dy + dh / 2.0 + u * 0.2, u * 0.65, WHITE);
+            if button(u * 9.0, dy, u * 5.0, dh, "SCRIPTS", scripting) {
+                scripting = !scripting;
+                add_menu = false;
+            }
+            if button(sw - u * 9.4, dy, u * 4.6, dh, "SCENE", show_left) { show_left = !show_left; }
+            if button(sw - u * 4.7, dy, u * 4.6, dh, "INSPECTOR", show_right) { show_right = !show_right; }
         }
         if page != Page::Editor { history_of.clear(); }
         next_frame().await
