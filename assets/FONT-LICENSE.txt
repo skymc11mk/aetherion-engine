@@ -1,0 +1,2 @@
+font.ttf is DejaVu Sans, free to redistribute under the DejaVu Fonts License:
+https://dejavu-fonts.github.io/License.html

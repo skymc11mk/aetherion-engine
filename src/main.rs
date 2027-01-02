@@ -56,12 +56,27 @@ fn migrate() {
     }
 }
 
-fn label(s: &str, x: f32, y: f32, size: f32, c: Color) { draw_text(s, x, y, size, c); }
+thread_local! { static FONT: std::cell::OnceCell<Font> = std::cell::OnceCell::new(); }
+
+fn label(s: &str, x: f32, y: f32, size: f32, c: Color) {
+    FONT.with(|font| {
+        draw_text_ex(s, x, y, TextParams { font: font.get(), font_size: (size * 0.85) as u16, color: c, ..Default::default() });
+    });
+}
+
+fn round(r: Rect, c: Color) {
+    let k = (r.h * 0.22).min(14.0);
+    draw_rectangle(r.x + k, r.y, r.w - 2.0 * k, r.h, c);
+    draw_rectangle(r.x, r.y + k, r.w, r.h - 2.0 * k, c);
+    for (x, y) in [(r.x + k, r.y + k), (r.right() - k, r.y + k), (r.x + k, r.bottom() - k), (r.right() - k, r.bottom() - k)] {
+        draw_circle(x, y, k, c);
+    }
+}
 
 fn button(x: f32, y: f32, w: f32, h: f32, s: &str, on: bool) -> bool {
     let r = Rect::new(x + 2.0, y + 2.0, w - 4.0, h - 4.0);
-    draw_rectangle(r.x, r.y, r.w, r.h, if on { ACCENT } else { BTN });
-    let size = (r.h * 0.65).min(r.w * 1.7 / s.len().max(1) as f32);
+    round(r, if on { ACCENT } else { BTN });
+    let size = (r.h * 0.6).min(r.w * 1.5 / s.len().max(1) as f32);
     label(s, r.x + size * 0.3, r.y + r.h / 2.0 + size * 0.3, size, WHITE);
     is_mouse_button_pressed(MouseButton::Left) && r.contains(mouse_position().into())
 }
@@ -80,6 +95,12 @@ fn draw_cell(k: Kind, x: f32, y: f32, z: f32) {
 
 #[macroquad::main("Aetherion Engine")]
 async fn main() {
+    if let Ok(font) = load_ttf_font_from_bytes(include_bytes!("../assets/font.ttf")) {
+        FONT.with(|f| { let _ = f.set(font); });
+    }
+    let mut undo: Option<Level> = None;
+    let mut pinch: Option<(Vec2, f32)> = None;
+    let mut gesture = false;
     migrate();
     let mut page = Page::Projects;
     let mut list = projects();
@@ -100,6 +121,13 @@ async fn main() {
         let u = sh / 14.0;
         let mouse: Vec2 = mouse_position().into();
         clear_background(Color::new(0.09, 0.09, 0.1, 1.0));
+
+        if get_time() < 1.8 {
+            label("AETHERION ENGINE", sw / 2.0 - u * 4.6, sh / 2.0, u * 1.2, GOLD);
+            label("SkyMC Studio", sw / 2.0 - u * 1.8, sh / 2.0 + u * 1.5, u * 0.8, SKYBLUE);
+            next_frame().await;
+            continue;
+        }
 
         if page == Page::Projects {
             label("AETHERION ENGINE", u, u * 1.3, u, SKYBLUE);
@@ -126,6 +154,13 @@ async fn main() {
                         cam = vec2(0.0, 5.0);
                         status = "";
                         page = Page::Editor;
+                    }
+                }
+                if button(x, u * 8.4, bw, u * 1.6, "DUPLICATE", false) {
+                    let copy = format!("{p} COPY");
+                    if !list.contains(&copy) && std::fs::copy(file(&p), file(&copy)).is_ok() {
+                        list = projects();
+                        picked = None;
                     }
                 }
                 if button(x, u * 6.6, bw, u * 1.6, if confirm { "SURE?" } else { "DELETE" }, false) {
@@ -234,7 +269,37 @@ async fn main() {
             let view = Rect::new(left, top, right - left, bottom - top);
             let z = u * zoom;
             let on_zoom = mouse.x > right - u * 3.2 && mouse.y < top + u * 1.4;
-            if view.contains(mouse) && !on_zoom && is_mouse_button_down(MouseButton::Left) {
+            // Two fingers move and zoom the map, and undo what the first finger painted
+            let fingers: Vec<Vec2> = touches()
+                .iter()
+                .filter(|t| !matches!(t.phase, TouchPhase::Ended | TouchPhase::Cancelled))
+                .map(|t| t.position)
+                .collect();
+            if fingers.is_empty() && !is_mouse_button_down(MouseButton::Left) {
+                undo = None;
+                gesture = false;
+            } else if fingers.len() < 2 && !gesture && undo.is_none() {
+                undo = Some(level.clone());
+            }
+            if fingers.len() >= 2 {
+                if !gesture {
+                    if let Some(old) = undo.take() { level = old; }
+                    gesture = true;
+                }
+                let mid = (fingers[0] + fingers[1]) * 0.5;
+                let dist = fingers[0].distance(fingers[1]).max(1.0);
+                if let Some((old_mid, old_dist)) = pinch {
+                    let origin = vec2(left, top);
+                    let world = (old_mid - origin) / (u * zoom) + cam;
+                    zoom = (zoom * dist / old_dist).clamp(0.4, 2.0);
+                    cam = world - (mid - origin) / (u * zoom);
+                }
+                pinch = Some((mid, dist));
+            } else {
+                pinch = None;
+            }
+            let z = u * zoom;
+            if !gesture && view.contains(mouse) && !on_zoom && is_mouse_button_down(MouseButton::Left) {
                 let w = (mouse - vec2(left, top)) / z + cam;
                 let cell = (w.x.floor() as i32, w.y.floor() as i32);
                 if tool == 0 && is_mouse_button_pressed(MouseButton::Left) {
