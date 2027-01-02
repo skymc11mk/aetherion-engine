@@ -6,126 +6,192 @@ const DIR: &str = "/data/data/com.skymc.aetherion/files";
 #[cfg(not(target_os = "android"))]
 const DIR: &str = ".";
 
-struct Game {
-    scene: Scene,
-    coins: Vec<(i32, i32)>,
-    dirs: Vec<f32>,
-    speed: i32,
-    jump: i32,
-}
+const PANEL: Color = Color::new(0.13, 0.13, 0.14, 1.0);
+const BTN: Color = Color::new(0.22, 0.22, 0.24, 1.0);
+const ACCENT: Color = Color::new(0.22, 0.45, 0.75, 1.0);
+
+#[derive(PartialEq)]
+enum Page { Projects, NewProject, Editor }
+
+struct Game { scene: Scene, coins: Vec<(i32, i32)>, dirs: Vec<f32>, speed: i32, jump: i32 }
 
 impl Game {
-    fn new(level: &Level) -> Self {
+    fn new(l: &Level) -> Self {
         Self {
-            speed: level.speed,
-            jump: level.jump,
-            scene: level.scene(),
-            coins: level.cells_of(Kind::Coin).collect(),
-            dirs: level.cells_of(Kind::Enemy).map(|_| -1.0).collect(),
+            scene: l.scene(),
+            coins: l.cells_of(Kind::Coin).collect(),
+            dirs: l.cells_of(Kind::Enemy).map(|_| -1.0).collect(),
+            speed: l.speed,
+            jump: l.jump,
         }
     }
 }
 
-fn slot_path(slot: usize) -> String {
-    if slot == 1 {
-        format!("{DIR}/level.txt")
-    } else {
-        format!("{DIR}/level{slot}.txt")
+fn file(name: &str) -> String { format!("{DIR}/projects/{name}.txt") }
+
+fn save(name: &str, l: &Level) -> bool {
+    std::fs::create_dir_all(format!("{DIR}/projects")).is_ok()
+        && std::fs::write(file(name), l.to_text()).is_ok()
+}
+
+fn projects() -> Vec<String> {
+    let mut v: Vec<String> = std::fs::read_dir(format!("{DIR}/projects"))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|e| e.file_name().to_str()?.strip_suffix(".txt").map(String::from))
+        .collect();
+    v.sort();
+    v
+}
+
+/// Brings the five old levels in as projects, once.
+fn migrate() {
+    if !projects().is_empty() { return; }
+    for i in 1..=5 {
+        let n = if i == 1 { String::new() } else { i.to_string() };
+        if let Ok(t) = std::fs::read_to_string(format!("{DIR}/level{n}.txt")) {
+            save(&format!("LEVEL {i}"), &Level::from_text(&t));
+        }
     }
 }
 
-fn load(slot: usize) -> Level {
-    std::fs::read_to_string(slot_path(slot))
-        .map(|t| Level::from_text(&t))
-        .unwrap_or_default()
-}
+fn label(s: &str, x: f32, y: f32, size: f32, c: Color) { draw_text(s, x, y, size, c); }
 
-fn save(slot: usize, level: &Level) -> bool {
-    std::fs::create_dir_all(DIR).is_ok() && std::fs::write(slot_path(slot), level.to_text()).is_ok()
+fn button(x: f32, y: f32, w: f32, h: f32, s: &str, on: bool) -> bool {
+    let r = Rect::new(x + 2.0, y + 2.0, w - 4.0, h - 4.0);
+    draw_rectangle(r.x, r.y, r.w, r.h, if on { ACCENT } else { BTN });
+    let size = (r.h * 0.65).min(r.w * 1.7 / s.len().max(1) as f32);
+    label(s, r.x + size * 0.3, r.y + r.h / 2.0 + size * 0.3, size, WHITE);
+    is_mouse_button_pressed(MouseButton::Left) && r.contains(mouse_position().into())
 }
 
 fn color(k: Kind) -> Color {
-    match k {
-        Kind::Block => GRAY,
-        Kind::Player => GOLD,
-        Kind::Coin => YELLOW,
-        Kind::Enemy => RED,
-        Kind::Goal => GREEN,
-    }
+    match k { Kind::Block => GRAY, Kind::Player => GOLD, Kind::Coin => YELLOW, Kind::Enemy => RED, Kind::Goal => GREEN }
 }
 
-fn draw_cell(k: Kind, x: f32, y: f32, u: f32) {
+fn draw_cell(k: Kind, x: f32, y: f32, z: f32) {
     if k == Kind::Coin {
-        draw_circle(x + u / 2.0, y + u / 2.0, u * 0.3, color(k));
+        draw_circle(x + z / 2.0, y + z / 2.0, z * 0.3, color(k));
     } else {
-        draw_rectangle(x, y, u, u, color(k));
+        draw_rectangle(x, y, z, z, color(k));
     }
-}
-
-fn button(col: usize, row: usize, label: &str, active: bool) -> bool {
-    let w = screen_width() / 4.0;
-    let h = w * 0.5;
-    let r = Rect::new(col as f32 * w + 4.0, 50.0 + row as f32 * (h + 6.0), w - 8.0, h);
-    draw_rectangle(r.x, r.y, r.w, r.h, if active { ORANGE } else { DARKGRAY });
-    draw_text(label, r.x + 10.0, r.y + r.h * 0.65, w * 0.2, WHITE);
-    is_mouse_button_pressed(MouseButton::Left) && r.contains(mouse_position().into())
 }
 
 #[macroquad::main("Aetherion Engine")]
 async fn main() {
-    let mut slot = 1;
-    let mut level = load(slot);
+    migrate();
+    let mut page = Page::Projects;
+    let mut list = projects();
+    let mut picked: Option<usize> = None;
+    let mut confirm = false;
+    let mut name = String::new();
+    let mut level = Level::default();
     let mut game: Option<Game> = None;
-    let mut tool = 0;
-    let mut cam = 0.0_f32;
-    let mut confirm_clear = false;
-    let mut message = String::from("Tap the grid to build");
+    let (mut tool, mut kind) = (1, Kind::Block);
+    let mut selected: Option<(i32, i32)> = None;
+    let mut cam = vec2(0.0, 5.0);
+    let mut zoom = 1.0_f32;
+    let mut last = Vec2::ZERO;
+    let mut status = "";
 
     loop {
-        let u = screen_width() / 10.0;
-        let top = 50.0 + 3.0 * (screen_width() / 8.0 + 6.0);
-        clear_background(Color::from_rgba(12, 12, 28, 255));
+        let (sw, sh) = (screen_width(), screen_height());
+        let u = sh / 14.0;
+        let mouse: Vec2 = mouse_position().into();
+        clear_background(Color::new(0.09, 0.09, 0.1, 1.0));
 
-        if let Some(g) = &mut game {
+        if page == Page::Projects {
+            label("AETHERION ENGINE", u, u * 1.3, u, SKYBLUE);
+            label("Projects", u, u * 2.4, u * 0.8, GRAY);
+            for (i, p) in list.iter().enumerate().take(9) {
+                if button(u, u * (3.0 + i as f32 * 1.15), sw * 0.65, u * 1.1, p, picked == Some(i)) {
+                    picked = Some(i);
+                    confirm = false;
+                }
+            }
+            if list.is_empty() { label("No projects yet. Tap NEW.", u, u * 4.0, u * 0.7, GRAY); }
+            let x = sw * 0.72;
+            let bw = sw * 0.24;
+            if button(x, u * 3.0, bw, u * 1.6, "+ NEW", false) {
+                name.clear();
+                page = Page::NewProject;
+            }
+            if let Some(p) = picked.and_then(|i| list.get(i)).cloned() {
+                if button(x, u * 4.8, bw, u * 1.6, "OPEN", true) {
+                    if let Ok(t) = std::fs::read_to_string(file(&p)) {
+                        level = Level::from_text(&t);
+                        name = p.clone();
+                        selected = None;
+                        cam = vec2(0.0, 5.0);
+                        status = "";
+                        page = Page::Editor;
+                    }
+                }
+                if button(x, u * 6.6, bw, u * 1.6, if confirm { "SURE?" } else { "DELETE" }, false) {
+                    if confirm {
+                        let _ = std::fs::remove_file(file(&p));
+                        list = projects();
+                        picked = None;
+                    }
+                    confirm = !confirm;
+                }
+            }
+        } else if page == Page::NewProject {
+            label("Project name:", u, u * 1.5, u, WHITE);
+            label(&format!("{name}_"), u, u * 3.0, u * 1.2, SKYBLUE);
+            let w = sw / 10.0;
+            for (row, keys) in ["1234567890", "QWERTYUIOP", "ASDFGHJKL", "ZXCVBNM"].iter().enumerate() {
+                for (i, c) in keys.chars().enumerate() {
+                    if button(i as f32 * w, u * (4.0 + row as f32 * 1.7), w, u * 1.7, &c.to_string(), false) && name.len() < 18 {
+                        name.push(c);
+                    }
+                }
+            }
+            let y = u * 11.0;
+            if button(0.0, y, w * 2.5, u * 1.8, "CANCEL", false) { page = Page::Projects; }
+            if button(w * 2.5, y, w * 3.5, u * 1.8, "SPACE", false) && !name.is_empty() { name.push(' '); }
+            if button(w * 6.0, y, w * 1.5, u * 1.8, "DEL", false) { name.pop(); }
+            let free = !name.trim().is_empty() && !list.iter().any(|p| p == name.trim());
+            if button(w * 7.5, y, w * 2.5, u * 1.8, "CREATE", free) && free {
+                name = name.trim().to_string();
+                level = Level::default();
+                save(&name, &level);
+                list = projects();
+                selected = None;
+                cam = vec2(0.0, 5.0);
+                status = "Created";
+                page = Page::Editor;
+            }
+        } else if let Some(g) = &mut game {
+            let z = sh / 14.0;
             let (mut dir, mut jump) = (0.0, false);
             for t in touches() {
-                if t.position.y < top {
-                } else if t.position.y < screen_height() / 2.0 {
+                let p = t.position;
+                if p.y < sh * 0.25 {
+                } else if p.x > sw * 0.6 {
                     jump = true;
-                } else if t.position.x < screen_width() / 2.0 {
+                } else if p.x < sw * 0.2 {
                     dir = -1.0;
-                } else {
+                } else if p.x < sw * 0.4 {
                     dir = 1.0;
                 }
             }
-            let p = &mut g.scene.entities[0];
-            p.vx = dir * g.speed as f32;
-            if jump && p.vy == 0.0 {
-                p.vy = -(g.jump as f32);
-            }
-            for (i, d) in g.dirs.iter().enumerate() {
-                g.scene.entities[i + 1].vx = *d * 2.0;
-            }
+            let pl = &mut g.scene.entities[0];
+            pl.vx = dir * g.speed as f32;
+            if jump && pl.vy == 0.0 { pl.vy = -(g.jump as f32); }
+            for (i, d) in g.dirs.iter().enumerate() { g.scene.entities[i + 1].vx = *d * 2.0; }
             g.scene.step(get_frame_time().min(1.0 / 30.0));
             for (i, d) in g.dirs.iter_mut().enumerate() {
-                if g.scene.entities[i + 1].vx == 0.0 {
-                    *d = -*d;
-                }
+                if g.scene.entities[i + 1].vx == 0.0 { *d = -*d; }
             }
-
             let p: Entity = g.scene.entities[0].clone();
-            let touching = |(x, y): (i32, i32)| {
-                (p.x - x as f32).abs() < 0.8 && (p.y - y as f32).abs() < 0.8
-            };
+            let touching = |(x, y): (i32, i32)| (p.x - x as f32).abs() < 0.8 && (p.y - y as f32).abs() < 0.8;
             let before = g.coins.len();
             g.coins.retain(|c| !touching(*c));
             let taken = (before - g.coins.len()) as i32;
-            match level.coin_rule {
-                1 => g.speed += taken,
-                2 => g.jump += taken,
-                _ => {}
-            }
-            // Landing on an enemy from above
+            if level.coin_rule == 1 { g.speed += taken; }
+            if level.coin_rule == 2 { g.jump += taken; }
             if level.stomp == 1 && p.vy > 0.0 {
                 let found = (0..g.dirs.len()).find(|&i| {
                     let e = &g.scene.entities[i + 1];
@@ -139,106 +205,137 @@ async fn main() {
             }
             let hit = g.scene.entities[1..=g.dirs.len()].iter().any(|e| p.overlaps(e));
             let won = g.coins.is_empty() && level.cells_of(Kind::Goal).any(touching);
-            message = format!("Coins left: {}", g.coins.len());
 
-            cam = (p.x - 4.5).max(0.0);
+            let off = vec2((p.x - sw / z / 2.0).max(0.0), p.y - 9.0);
+            let at = |x: f32, y: f32| ((x - off.x) * z, (y - off.y) * z);
             for (x, y) in level.cells_of(Kind::Goal) {
-                draw_cell(Kind::Goal, (x as f32 - cam) * u, y as f32 * u, u);
+                let (a, b) = at(x as f32, y as f32);
+                draw_cell(Kind::Goal, a, b, z);
             }
             for &(x, y) in &g.coins {
-                draw_cell(Kind::Coin, (x as f32 - cam) * u, y as f32 * u, u);
+                let (a, b) = at(x as f32, y as f32);
+                draw_cell(Kind::Coin, a, b, z);
             }
             for e in &g.scene.entities {
-                let k = match e.name.as_str() {
-                    "player" => Kind::Player,
-                    "enemy" => Kind::Enemy,
-                    _ => Kind::Block,
-                };
-                draw_cell(k, (e.x - cam) * u, e.y * u, u);
+                let k = match e.name.as_str() { "player" => Kind::Player, "enemy" => Kind::Enemy, _ => Kind::Block };
+                let (a, b) = at(e.x, e.y);
+                draw_cell(k, a, b, z);
             }
-
-            if won {
-                message = String::from("YOU WIN!");
-                game = None;
-                cam = 0.0;
-            } else if hit || p.y > 40.0 {
-                *g = Game::new(&level);
+            for (x, s) in [(0.02, "<"), (0.22, ">"), (0.8, "JUMP")] {
+                draw_rectangle(sw * x, sh - u * 3.0, sw * 0.16, u * 2.5, Color::new(1.0, 1.0, 1.0, 0.12));
+                label(s, sw * x + u, sh - u * 1.5, u, WHITE);
             }
+            label(&format!("Coins left: {}", g.coins.len()), u, u, u * 0.8, SKYBLUE);
+            let stop = button(sw - u * 4.0, 0.0, u * 4.0, u * 1.5, "STOP", true);
+            if won { status = "YOU WIN!"; } else if hit || p.y > 40.0 { *g = Game::new(&level); }
+            if stop || won { game = None; }
         } else {
-            let (mx, my) = mouse_position();
-            if is_mouse_button_pressed(MouseButton::Left) && my > top {
-                let cell = ((mx / u + cam).floor() as i32, (my / u).floor() as i32);
-                level.toggle(cell, Kind::ALL[tool]);
-                confirm_clear = false;
-                message = String::from("Not saved yet");
+            let (left, right, top, bottom) = (sw * 0.19, sw * 0.77, u * 1.5, sh - u * 1.5);
+            let view = Rect::new(left, top, right - left, bottom - top);
+            let z = u * zoom;
+            let on_zoom = mouse.x > right - u * 3.2 && mouse.y < top + u * 1.4;
+            if view.contains(mouse) && !on_zoom && is_mouse_button_down(MouseButton::Left) {
+                let w = (mouse - vec2(left, top)) / z + cam;
+                let cell = (w.x.floor() as i32, w.y.floor() as i32);
+                if tool == 0 && is_mouse_button_pressed(MouseButton::Left) {
+                    selected = level.cells.contains_key(&cell).then_some(cell);
+                } else if tool == 1 && level.cells.get(&cell) != Some(&kind) {
+                    level.toggle(cell, kind);
+                    status = "Not saved";
+                } else if tool == 2 && level.cells.get(&cell).is_some_and(|k| *k != Kind::Player) {
+                    level.cells.remove(&cell);
+                    status = "Not saved";
+                } else if tool == 3 && !is_mouse_button_pressed(MouseButton::Left) {
+                    cam -= (mouse - last) / z;
+                }
             }
-            let off = cam.fract() * u;
-            for i in 0..=11 {
-                let x = i as f32 * u - off;
-                draw_line(x, 0.0, x, screen_height(), 1.0, DARKGRAY);
+            last = mouse;
+
+            let first = vec2(left - cam.x.rem_euclid(1.0) * z, top - cam.y.rem_euclid(1.0) * z);
+            let line = Color::new(1.0, 1.0, 1.0, 0.08);
+            for i in 0..=(view.w / z) as i32 + 1 {
+                let x = first.x + i as f32 * z;
+                draw_line(x, top, x, bottom, 1.0, line);
             }
-            for j in 0..(screen_height() / u) as i32 + 1 {
-                draw_line(0.0, j as f32 * u, screen_width(), j as f32 * u, 1.0, DARKGRAY);
+            for j in 0..=(view.h / z) as i32 + 1 {
+                let y = first.y + j as f32 * z;
+                draw_line(left, y, right, y, 1.0, line);
             }
             for (&(x, y), &k) in &level.cells {
-                draw_cell(k, (x as f32 - cam) * u, y as f32 * u, u);
+                draw_cell(k, left + (x as f32 - cam.x) * z, top + (y as f32 - cam.y) * z, z);
             }
-        }
+            if let Some((x, y)) = selected {
+                draw_rectangle_lines(left + (x as f32 - cam.x) * z, top + (y as f32 - cam.y) * z, z, z, 6.0, SKYBLUE);
+            }
 
-        draw_rectangle(0.0, screen_height() - u, screen_width(), u, BLACK);
-        draw_text(&message, 10.0, screen_height() - u * 0.3, u * 0.45, SKYBLUE);
+            // Panels are drawn over the edges of the scene
+            draw_rectangle(0.0, 0.0, sw, top, PANEL);
+            draw_rectangle(0.0, bottom, sw, sh - bottom, PANEL);
+            draw_rectangle(0.0, top, left - 3.0, bottom - top, PANEL);
+            draw_rectangle(right + 3.0, top, sw - right, bottom - top, PANEL);
+            if button(right - u * 3.2, top, u * 1.6, u * 1.4, "-", false) { zoom = (zoom - 0.2).max(0.4); }
+            if button(right - u * 1.6, top, u * 1.6, u * 1.4, "+", false) { zoom = (zoom + 0.2).min(2.0); }
 
-        let running = game.is_some();
-        if button(0, 0, if running { "STOP" } else { "PLAY" }, running) {
-            game = if running { None } else { Some(Game::new(&level)) };
-            message = String::from(if running { "Edit mode" } else { "Go!" });
-            cam = 0.0;
-        }
-        if !running {
-            if button(1, 0, Kind::ALL[tool].name(), true) {
-                tool = (tool + 1) % Kind::ALL.len();
+            if button(0.0, 0.0, left, top, "< PROJECTS", false) {
+                save(&name, &level);
+                page = Page::Projects;
             }
-            if button(2, 0, "SAVE", false) {
-                let ok = save(slot, &level);
-                message = String::from(if ok { "Saved" } else { "Save failed" });
+            for (i, t) in ["SELECT", "PAINT", "ERASE", "HAND"].iter().enumerate() {
+                if button(left + i as f32 * u * 2.6, 0.0, u * 2.6, top, t, tool == i) { tool = i; }
             }
-            if button(3, 0, if confirm_clear { "SURE?" } else { "CLEAR" }, confirm_clear) {
-                if confirm_clear {
-                    level.cells.clear();
-                }
-                confirm_clear = !confirm_clear;
+            label(&format!("{name}  {status}"), left + u * 10.8, u, u * 0.55, GRAY);
+            if button(sw - u * 6.0, 0.0, u * 3.0, top, "SAVE", false) {
+                status = if save(&name, &level) { "Saved" } else { "Save failed" };
             }
-            if button(0, 1, "<", false) {
-                cam = (cam - 5.0).max(0.0);
-            }
-            if button(1, 1, ">", false) {
-                cam += 5.0;
-            }
-            if button(2, 1, &format!("SPD {}", level.speed), false) {
-                level.speed = if level.speed >= 9 { 3 } else { level.speed + 1 };
-            }
-            if button(3, 1, &format!("JMP {}", level.jump), false) {
-                level.jump = if level.jump >= 19 { 11 } else { level.jump + 2 };
-            }
-        }
-        if game.is_none() {
-            if button(0, 2, &format!("LVL {slot}"), false) {
-                // Saves the level you leave, then opens the next one
-                if save(slot, &level) {
-                    slot = slot % 5 + 1;
-                    level = load(slot);
-                    cam = 0.0;
-                    message = format!("Level {slot}");
-                } else {
-                    message = String::from("Save failed");
+            if button(sw - u * 3.0, 0.0, u * 3.0, top, "PLAY", true) { game = Some(Game::new(&level)); }
+
+            label("SCENE", u * 0.3, top + u * 0.8, u * 0.7, SKYBLUE);
+            let items: Vec<_> = level.cells.iter().filter(|(_, k)| **k != Kind::Block).map(|(c, k)| (*c, *k)).collect();
+            for (i, (c, k)) in items.iter().enumerate().take(9) {
+                if button(0.0, top + u * (1.2 + i as f32), left - 3.0, u, k.name(), selected == Some(*c)) {
+                    selected = Some(*c);
+                    cam = vec2(c.0 as f32, c.1 as f32) - vec2(view.w, view.h) / z / 2.0;
                 }
             }
-            let rule = ["COIN:-", "COIN:SPD", "COIN:JMP"][level.coin_rule.clamp(0, 2) as usize];
-            if button(1, 2, rule, level.coin_rule != 0) {
-                level.coin_rule = (level.coin_rule + 1) % 3;
+
+            let (x, w) = (right + 3.0, sw - right - 3.0);
+            let row = |i: f32| top + u * (1.2 + i * 1.3);
+            label("INSPECTOR", x + u * 0.3, top + u * 0.8, u * 0.7, SKYBLUE);
+            if let Some((cx, cy)) = selected.filter(|c| level.cells.contains_key(c)) {
+                let k = level.cells[&(cx, cy)];
+                label(&format!("{}  X {cx}  Y {cy}", k.name()), x + 8.0, row(0.0) + u * 0.8, u * 0.6, WHITE);
+                let h = w / 4.0;
+                for (i, (s, dx, dy)) in [("<", -1, 0), (">", 1, 0), ("^", 0, -1), ("v", 0, 1)].iter().enumerate() {
+                    let to = (cx + dx, cy + dy);
+                    if button(x + i as f32 * h, row(1.0), h, u * 1.3, s, false) && !level.cells.contains_key(&to) {
+                        level.cells.remove(&(cx, cy));
+                        level.cells.insert(to, k);
+                        selected = Some(to);
+                    }
+                }
+                if k != Kind::Player && button(x, row(2.2), w, u * 1.2, "DELETE", false) {
+                    level.cells.remove(&(cx, cy));
+                }
+                if button(x, row(3.4), w, u * 1.2, "DONE", false) { selected = None; }
+            } else {
+                if button(x, row(0.0), w, u * 1.2, &format!("SPEED {}", level.speed), false) {
+                    level.speed = if level.speed >= 9 { 3 } else { level.speed + 1 };
+                }
+                if button(x, row(1.0), w, u * 1.2, &format!("JUMP {}", level.jump), false) {
+                    level.jump = if level.jump >= 19 { 11 } else { level.jump + 2 };
+                }
+                let rule = ["COIN: -", "COIN: SPEED", "COIN: JUMP"][level.coin_rule.clamp(0, 2) as usize];
+                if button(x, row(2.0), w, u * 1.2, rule, false) { level.coin_rule = (level.coin_rule + 1) % 3; }
+                if button(x, row(3.0), w, u * 1.2, "STOMP", level.stomp == 1) { level.stomp = 1 - level.stomp; }
             }
-            if button(2, 2, "STOMP", level.stomp == 1) {
-                level.stomp = 1 - level.stomp;
+
+            for (i, k) in Kind::ALL.iter().enumerate() {
+                let bx = left + i as f32 * u * 3.0;
+                if button(bx, bottom, u * 3.0, sh - bottom, k.name(), kind == *k) {
+                    kind = *k;
+                    tool = 1;
+                }
+                draw_rectangle(bx + u * 2.4, bottom + 6.0, u * 0.4, u * 0.4, color(*k));
             }
         }
         next_frame().await
