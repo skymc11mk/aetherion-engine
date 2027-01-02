@@ -5,11 +5,12 @@ edition = "2021"
 license = "MIT"
 
 [dependencies]
-macroquad = "0.4"
+macroquad = { version = "0.4", features = ["audio"] }
 
 [package.metadata.android]
 package_name = "com.skymc.aetherion"
 label = "Aetherion Engine"
+min_sdk_version = 26
 fullscreen = true
 res = "res"
 icon = "@mipmap/ic_launcher"

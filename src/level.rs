@@ -49,6 +49,8 @@ pub struct Level {
     pub stomp: i32,
     /// Game HUD bits: 1 coins, 2 timer, 4 title
     pub ui: i32,
+    /// Background: 0 night, 1 day, 2 lava
+    pub theme: i32,
     /// Script blocks as (event, action)
     pub rules: Vec<(i32, i32)>,
 }
@@ -57,7 +59,7 @@ impl Default for Level {
     fn default() -> Self {
         let mut cells: BTreeMap<_, _> = (0..40).map(|x| ((x, 16), Kind::Block)).collect();
         cells.insert((2, 15), Kind::Player);
-        Self { cells, speed: 5, jump: 15, coin_rule: 0, stomp: 0, rules: Vec::new(), ui: 3 }
+        Self { cells, speed: 5, jump: 15, coin_rule: 0, stomp: 0, rules: Vec::new(), ui: 3, theme: 0 }
     }
 }
 
@@ -92,7 +94,7 @@ impl Level {
             "speed {}\njump {}\ncoin {}\nstomp {}\n",
             self.speed, self.jump, self.coin_rule, self.stomp
         );
-        s.push_str(&format!("ui {}\n", self.ui));
+        s.push_str(&format!("ui {}\ntheme {}\n", self.ui, self.theme));
         for (e, a) in &self.rules {
             s.push_str(&format!("rule {e} {a}\n"));
         }
@@ -103,7 +105,7 @@ impl Level {
     }
 
     pub fn from_text(text: &str) -> Self {
-        let mut level = Self { cells: BTreeMap::new(), speed: 5, jump: 15, coin_rule: 0, stomp: 0, rules: Vec::new(), ui: 3 };
+        let mut level = Self { cells: BTreeMap::new(), speed: 5, jump: 15, coin_rule: 0, stomp: 0, rules: Vec::new(), ui: 3, theme: 0 };
         for line in text.lines() {
             let mut p = line.split_whitespace();
             let word = p.next().unwrap_or("");
@@ -114,6 +116,7 @@ impl Level {
                 ("coin", Some(v), None) => level.coin_rule = v,
                 ("stomp", Some(v), None) => level.stomp = v,
                 ("ui", Some(v), None) => level.ui = v,
+                ("theme", Some(v), None) => level.theme = v,
                 ("jump", Some(v), _) => level.jump = v,
                 ("rule", Some(e), Some(a)) => level.rules.push((e, a)),
                 (_, Some(x), Some(y)) => {

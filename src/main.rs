@@ -1,5 +1,6 @@
 #![windows_subsystem = "windows"]
 use aetherion_engine::{level::{parse_code, to_code, Kind, Level, ACTION_WORDS, EVENT_WORDS}, Entity, Scene};
+use macroquad::audio::{load_sound_from_bytes, play_sound_once};
 use macroquad::prelude::*;
 
 #[cfg(target_os = "android")]
@@ -14,7 +15,7 @@ const ACCENT: Color = Color::new(0.70, 0.48, 0.06, 1.0);
 #[derive(PartialEq)]
 enum Page { Projects, NewProject, Editor }
 
-struct Game { scene: Scene, coins: Vec<(i32, i32)>, dirs: Vec<f32>, speed: i32, jump: i32, win: bool, keys: Vec<(i32, i32)>, respawn: Option<(i32, i32)>, time: f32 }
+struct Game { scene: Scene, coins: Vec<(i32, i32)>, dirs: Vec<f32>, speed: i32, jump: i32, win: bool, keys: Vec<(i32, i32)>, respawn: Option<(i32, i32)>, time: f32, cam: Option<Vec2>, parts: Vec<(Vec2, Vec2, f32, Color)> }
 
 impl Game {
     fn new(l: &Level) -> Self {
@@ -23,6 +24,8 @@ impl Game {
             keys: l.cells_of(Kind::Key).collect(),
             respawn: None,
             time: 0.0,
+            cam: None,
+            parts: Vec::new(),
             scene: l.scene(),
             coins: l.cells_of(Kind::Coin).collect(),
             dirs: l.cells_of(Kind::Enemy).map(|_| -1.0).collect(),
@@ -149,6 +152,54 @@ fn tool_button(x: f32, w: f32, h: f32, n: usize, text: &str, on: bool) -> bool {
     hit
 }
 
+/// A short sliding tone as a WAV file, so no sound files are needed.
+fn tone(from: f32, to: f32, secs: f32) -> Vec<u8> {
+    let rate = 22050u32;
+    let n = (rate as f32 * secs) as u32;
+    let mut w = b"RIFF".to_vec();
+    w.extend((36 + n * 2).to_le_bytes());
+    w.extend(b"WAVEfmt ");
+    for v in [16u32, 0x0001_0001, rate, rate * 2, 0x0010_0002] { w.extend(v.to_le_bytes()); }
+    w.extend(b"data");
+    w.extend((n * 2).to_le_bytes());
+    let mut phase = 0.0_f32;
+    for i in 0..n {
+        let t = i as f32 / n as f32;
+        phase += (from + (to - from) * t) / rate as f32;
+        let v = (phase * std::f32::consts::TAU).sin() * (1.0 - t) * 9000.0;
+        w.extend((v as i16).to_le_bytes());
+    }
+    w
+}
+
+fn burst(g: &mut Game, at: Vec2, c: Color) {
+    for i in 0..14 {
+        let a = i as f32 * std::f32::consts::TAU / 14.0;
+        g.parts.push((at, vec2(a.cos(), a.sin()) * (3.0 + (i % 3) as f32), 0.5, c));
+    }
+}
+
+/// Sky gradient and two layers of hills that scroll slower than the level.
+fn background(theme: i32, scroll: f32, sw: f32, sh: f32) {
+    let (top, low, hill) = match theme {
+        1 => (Color::new(0.35, 0.65, 0.95, 1.0), Color::new(0.75, 0.9, 1.0, 1.0), Color::new(0.3, 0.65, 0.35, 1.0)),
+        2 => (Color::new(0.12, 0.02, 0.04, 1.0), Color::new(0.75, 0.25, 0.05, 1.0), Color::new(0.22, 0.05, 0.05, 1.0)),
+        _ => (Color::new(0.02, 0.03, 0.1, 1.0), Color::new(0.16, 0.12, 0.32, 1.0), Color::new(0.08, 0.09, 0.2, 1.0)),
+    };
+    for i in 0..24 {
+        let t = i as f32 / 23.0;
+        let c = Color::new(top.r + (low.r - top.r) * t, top.g + (low.g - top.g) * t, top.b + (low.b - top.b) * t, 1.0);
+        draw_rectangle(0.0, sh * i as f32 / 24.0, sw, sh / 24.0 + 1.0, c);
+    }
+    for (speed, radius, base, alpha) in [(6.0, 0.42, 1.12, 0.6), (14.0, 0.3, 1.1, 1.0)] {
+        let step = sh * radius * 1.5;
+        let shift = (scroll * speed).rem_euclid(step);
+        for i in 0..(sw / step) as i32 + 3 {
+            draw_circle(i as f32 * step - shift, sh * base, sh * radius, Color::new(hill.r, hill.g, hill.b, alpha));
+        }
+    }
+}
+
 fn color(k: Kind) -> Color {
     match k { Kind::Block => GRAY, Kind::Player => GOLD, Kind::Coin => YELLOW, Kind::Enemy => RED, Kind::Goal => GREEN, Kind::Spike => LIGHTGRAY, Kind::Spring => ORANGE, Kind::Key => SKYBLUE, Kind::Door => BROWN, Kind::Check => PURPLE }
 }
@@ -191,6 +242,12 @@ async fn main() {
     let mut pinch: Option<(Vec2, f32)> = None;
     let mut gesture = false;
     migrate();
+    // jump, coin, hit, win, spring
+    let mut sounds = Vec::new();
+    for (a, b, t) in [(320.0, 640.0, 0.12), (988.0, 1480.0, 0.09), (220.0, 60.0, 0.3), (520.0, 1560.0, 0.5), (200.0, 900.0, 0.2)] {
+        sounds.push(load_sound_from_bytes(&tone(a, b, t)).await.ok());
+    }
+    let play = |i: usize| if let Some(s) = &sounds[i] { play_sound_once(s) };
     let logo = Texture2D::from_file_with_format(include_bytes!("../res/mipmap-xxxhdpi/ic_launcher.png"), None);
     let draw_logo = |x: f32, y: f32, s: f32| draw_texture_ex(&logo, x, y, WHITE, DrawTextureParams { dest_size: Some(vec2(s, s)), ..Default::default() });
     let mut previews: std::collections::HashMap<String, Level> = Default::default();
@@ -364,7 +421,7 @@ async fn main() {
             pl.vx = dir * g.speed as f32;
             let jumped = jump && pl.vy == 0.0;
             if jumped { pl.vy = -(g.jump as f32); }
-            if jumped { fire(g, &level, 2, 1); }
+            if jumped { fire(g, &level, 2, 1); play(0); }
             for (i, d) in g.dirs.iter().enumerate() { g.scene.entities[i + 1].vx = *d * 2.0; }
             g.scene.step(get_frame_time().min(1.0 / 30.0));
             for (i, d) in g.dirs.iter_mut().enumerate() {
@@ -376,6 +433,7 @@ async fn main() {
             g.coins.retain(|c| !touching(*c));
             let taken = (before - g.coins.len()) as i32;
             fire(g, &level, 1, taken);
+            if taken > 0 { play(1); burst(g, vec2(p.x + 0.5, p.y + 0.5), YELLOW); }
             if level.stomp == 1 && p.vy > 0.0 {
                 let found = (0..g.dirs.len()).find(|&i| {
                     let e = &g.scene.entities[i + 1];
@@ -386,19 +444,24 @@ async fn main() {
                     g.scene.entities.remove(i + 1);
                     g.scene.entities[0].vy = -10.0;
                     fire(g, &level, 3, 1);
+                    play(2);
+                    burst(g, vec2(p.x + 0.5, p.y + 1.0), RED);
                 }
             }
             g.time += get_frame_time();
             let had = g.keys.len();
             g.keys.retain(|c| !touching(*c));
             if had > 0 && g.keys.is_empty() { g.scene.entities.retain(|e| e.name != "door"); }
-            if p.vy >= 0.0 && level.cells_of(Kind::Spring).any(touching) { g.scene.entities[0].vy = -22.0; }
+            if p.vy >= 0.0 && level.cells_of(Kind::Spring).any(touching) { g.scene.entities[0].vy = -22.0; play(4); }
             if let Some(c) = level.cells_of(Kind::Check).find(|c| touching(*c)) { g.respawn = Some(c); }
             let spiked = level.cells_of(Kind::Spike).any(touching);
             let hit = spiked || g.scene.entities[1..=g.dirs.len()].iter().any(|e| p.overlaps(e));
             let won = g.win || (g.coins.is_empty() && level.cells_of(Kind::Goal).any(touching));
 
-            let off = vec2((p.x - sw / z / 2.0).max(0.0), p.y - 9.0);
+            let target = vec2((p.x - sw / z / 2.0).max(0.0), p.y - 9.0);
+            let off = g.cam.unwrap_or(target).lerp(target, (get_frame_time() * 8.0).min(1.0));
+            g.cam = Some(off);
+            background(level.theme, off.x, sw, sh);
             let at = |x: f32, y: f32| ((x - off.x) * z, (y - off.y) * z);
             for (x, y) in level.cells_of(Kind::Goal) {
                 let (a, b) = at(x as f32, y as f32);
@@ -419,6 +482,14 @@ async fn main() {
                 let (a, b) = at(e.x, e.y);
                 draw_cell(k, a, b, z);
             }
+            let dt = get_frame_time();
+            for part in &mut g.parts {
+                part.0 += part.1 * dt;
+                part.2 -= dt;
+                let (a, b) = at(part.0.x, part.0.y);
+                draw_circle(a, b, z * 0.22 * part.2.max(0.0), part.3);
+            }
+            g.parts.retain(|part| part.2 > 0.0);
             for (x, s) in [(0.02, "<"), (0.22, ">"), (0.8, "JUMP")] {
                 draw_rectangle(sw * x, sh - u * 3.0, sw * 0.16, u * 2.5, Color::new(1.0, 1.0, 1.0, 0.12));
                 label(s, sw * x + u, sh - u * 1.5, u, WHITE);
@@ -427,13 +498,17 @@ async fn main() {
             if level.ui & 2 != 0 { label(&format!("Time {}", g.time as i32), u, u * 2.0, u * 0.8, WHITE); }
             if level.ui & 4 != 0 { label(&name, sw / 2.0 - u * 2.0, u, u * 0.9, GOLD); }
             let stop = button(sw - u * 4.0, 0.0, u * 4.0, u * 1.5, "STOP", true);
-            if won { status = "YOU WIN!"; } else if hit || p.y > 40.0 {
+            if won { status = "YOU WIN!"; play(3); } else if hit || p.y > 40.0 {
+                play(2);
                 if let Some((x, y)) = g.respawn {
                     let pl = &mut g.scene.entities[0];
                     (pl.x, pl.y, pl.vy) = (x as f32, y as f32, 0.0);
                 } else {
                     *g = Game::new(&level);
                 }
+                let pl = &g.scene.entities[0];
+                let back = vec2(pl.x + 0.5, pl.y + 0.5);
+                burst(g, back, SKYBLUE);
             }
             if stop || won { game = None; }
         } else {
@@ -605,6 +680,8 @@ async fn main() {
                 }
                 let title = format!("SCRIPTS ({})", level.rules.len());
                 if button(x, row(2.0), w, u * 1.0, &title, scripting) { scripting = !scripting; }
+                let theme = ["THEME: NIGHT", "THEME: DAY", "THEME: LAVA"][level.theme.clamp(0, 2) as usize];
+                if button(x, row(7.5), w, u * 1.0, theme, false) { level.theme = (level.theme + 1) % 3; status = "Not saved"; }
                 label("GAME UI", x + u * 0.3, row(4.0) + u * 0.8, u * 0.6, SKYBLUE);
                 for (i, (bit, text)) in [(1, "COINS"), (2, "TIMER"), (4, "TITLE")].iter().enumerate() {
                     if button(x, row(4.8 + i as f32 * 0.9), w, u * 0.95, text, level.ui & bit != 0) { level.ui ^= bit; status = "Not saved"; }
