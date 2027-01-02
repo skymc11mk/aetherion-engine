@@ -13,16 +13,72 @@ const ACCENT: Color = Color::new(0.22, 0.45, 0.75, 1.0);
 #[derive(PartialEq)]
 enum Page { Projects, NewProject, Editor }
 
-struct Game { scene: Scene, coins: Vec<(i32, i32)>, dirs: Vec<f32>, speed: i32, jump: i32 }
+struct Game { scene: Scene, coins: Vec<(i32, i32)>, dirs: Vec<f32>, speed: i32, jump: i32, win: bool, keys: Vec<(i32, i32)>, respawn: Option<(i32, i32)>, time: f32 }
 
 impl Game {
     fn new(l: &Level) -> Self {
-        Self {
+        let mut g = Self {
+            win: false,
+            keys: l.cells_of(Kind::Key).collect(),
+            respawn: None,
+            time: 0.0,
             scene: l.scene(),
             coins: l.cells_of(Kind::Coin).collect(),
             dirs: l.cells_of(Kind::Enemy).map(|_| -1.0).collect(),
             speed: l.speed,
             jump: l.jump,
+        };
+        fire(&mut g, l, 0, 1);
+        g
+    }
+}
+
+const EVENTS: [&str; 4] = ["START", "COIN", "JUMP", "STOMP"];
+const ACTIONS: [&str; 6] = ["FASTER", "SLOWER", "HIGH JUMP", "LOW GRAVITY", "BOUNCE", "WIN"];
+
+fn fire(g: &mut Game, level: &Level, event: i32, times: i32) {
+    for &(e, a) in &level.rules {
+        if e != event { continue; }
+        for _ in 0..times {
+            match a {
+                0 => g.speed += 1,
+                1 => g.speed = (g.speed - 1).max(1),
+                2 => g.jump += 1,
+                3 => g.scene.gravity = (g.scene.gravity * 0.8).max(8.0),
+                4 => g.scene.entities[0].vy = -12.0,
+                _ => g.win = true,
+            }
+        }
+    }
+}
+
+/// 0 select, 1 paint, 2 erase, 3 hand, 4 undo, 5 redo, 6 save, 7 play
+fn icon(n: usize, x: f32, y: f32, s: f32) {
+    match n {
+        0 => draw_triangle(vec2(x, y), vec2(x, y + s), vec2(x + s * 0.75, y + s * 0.65), WHITE),
+        1 => {
+            draw_line(x + s, y, x + s * 0.35, y + s * 0.65, s * 0.2, WHITE);
+            draw_circle(x + s * 0.25, y + s * 0.75, s * 0.22, GOLD);
+        }
+        2 => {
+            draw_rectangle(x, y + s * 0.2, s, s * 0.6, PINK);
+            draw_rectangle(x + s * 0.6, y + s * 0.2, s * 0.4, s * 0.6, WHITE);
+        }
+        4 | 5 => {
+            let (tip, end, d) = if n == 4 { (x, x + s, 1.0) } else { (x + s, x, -1.0) };
+            draw_line(tip + d * s * 0.3, y + s / 2.0, end, y + s / 2.0, s * 0.18, WHITE);
+            draw_triangle(vec2(tip, y + s / 2.0), vec2(tip + d * s * 0.45, y + s * 0.1), vec2(tip + d * s * 0.45, y + s * 0.9), WHITE);
+        }
+        6 => {
+            draw_rectangle(x, y, s, s, WHITE);
+            draw_rectangle(x + s * 0.2, y, s * 0.6, s * 0.35, DARKGRAY);
+            draw_rectangle(x + s * 0.2, y + s * 0.55, s * 0.6, s * 0.45, SKYBLUE);
+        }
+        7 => draw_triangle(vec2(x, y), vec2(x, y + s), vec2(x + s, y + s / 2.0), GREEN),
+        _ => {
+            draw_line(x, y + s / 2.0, x + s, y + s / 2.0, 3.0, WHITE);
+            draw_line(x + s / 2.0, y, x + s / 2.0, y + s, 3.0, WHITE);
+            draw_circle(x + s / 2.0, y + s / 2.0, s * 0.18, WHITE);
         }
     }
 }
@@ -82,14 +138,31 @@ fn button(x: f32, y: f32, w: f32, h: f32, s: &str, on: bool) -> bool {
 }
 
 fn color(k: Kind) -> Color {
-    match k { Kind::Block => GRAY, Kind::Player => GOLD, Kind::Coin => YELLOW, Kind::Enemy => RED, Kind::Goal => GREEN }
+    match k { Kind::Block => GRAY, Kind::Player => GOLD, Kind::Coin => YELLOW, Kind::Enemy => RED, Kind::Goal => GREEN, Kind::Spike => LIGHTGRAY, Kind::Spring => ORANGE, Kind::Key => SKYBLUE, Kind::Door => BROWN, Kind::Check => PURPLE }
 }
 
 fn draw_cell(k: Kind, x: f32, y: f32, z: f32) {
-    if k == Kind::Coin {
-        draw_circle(x + z / 2.0, y + z / 2.0, z * 0.3, color(k));
-    } else {
-        draw_rectangle(x, y, z, z, color(k));
+    let c = color(k);
+    let dot = |a: f32, b: f32, r: f32, c: Color| draw_circle(x + z * a, y + z * b, z * r, c);
+    let bar = |a: f32, b: f32, w: f32, h: f32, c: Color| draw_rectangle(x + z * a, y + z * b, z * w, z * h, c);
+    match k {
+        Kind::Coin => { dot(0.5, 0.5, 0.32, c); dot(0.5, 0.5, 0.18, GOLD); }
+        Kind::Player | Kind::Enemy => {
+            round(Rect::new(x, y, z, z), c);
+            for a in [0.32, 0.68] { dot(a, 0.38, 0.13, WHITE); dot(a, 0.4, 0.06, BLACK); }
+            bar(0.3, 0.68, 0.4, 0.08, BLACK);
+        }
+        Kind::Spike => {
+            for i in 0..2 {
+                let a = x + z * 0.5 * i as f32;
+                draw_triangle(vec2(a, y + z), vec2(a + z * 0.25, y + z * 0.35), vec2(a + z * 0.5, y + z), c);
+            }
+        }
+        Kind::Spring => { bar(0.1, 0.5, 0.8, 0.14, c); bar(0.3, 0.64, 0.4, 0.22, GRAY); bar(0.1, 0.86, 0.8, 0.14, c); }
+        Kind::Key => { dot(0.3, 0.5, 0.2, c); dot(0.3, 0.5, 0.08, BLACK); bar(0.45, 0.45, 0.45, 0.1, c); bar(0.75, 0.55, 0.1, 0.18, c); }
+        Kind::Door => { bar(0.05, 0.0, 0.9, 1.0, c); dot(0.75, 0.55, 0.08, GOLD); }
+        Kind::Check => { bar(0.2, 0.05, 0.08, 0.95, WHITE); bar(0.28, 0.1, 0.55, 0.35, c); }
+        _ => { bar(0.0, 0.0, 1.0, 1.0, c); if k == Kind::Block { bar(0.0, 0.0, 1.0, 0.18, LIGHTGRAY); } }
     }
 }
 
@@ -102,6 +175,10 @@ async fn main() {
     let mut pinch: Option<(Vec2, f32)> = None;
     let mut gesture = false;
     migrate();
+    let logo = Texture2D::from_file_with_format(include_bytes!("../res/mipmap-xxxhdpi/ic_launcher.png"), None);
+    let draw_logo = |x: f32, y: f32, s: f32| draw_texture_ex(&logo, x, y, WHITE, DrawTextureParams { dest_size: Some(vec2(s, s)), ..Default::default() });
+    let mut previews: std::collections::HashMap<String, Level> = Default::default();
+    let mut first = 0;
     let mut page = Page::Projects;
     let mut list = projects();
     let mut picked: Option<usize> = None;
@@ -115,6 +192,10 @@ async fn main() {
     let mut zoom = 1.0_f32;
     let mut last = Vec2::ZERO;
     let mut status = "";
+    let mut scripting = false;
+    let (mut history, mut redo): (Vec<Level>, Vec<Level>) = (Vec::new(), Vec::new());
+    let mut current = Level::default();
+    let mut history_of = String::new();
 
     loop {
         let (sw, sh) = (screen_width(), screen_height());
@@ -123,6 +204,7 @@ async fn main() {
         clear_background(Color::new(0.09, 0.09, 0.1, 1.0));
 
         if get_time() < 1.8 {
+            draw_logo(sw / 2.0 - u * 1.5, sh / 2.0 - u * 4.5, u * 3.0);
             label("AETHERION ENGINE", sw / 2.0 - u * 4.6, sh / 2.0, u * 1.2, GOLD);
             label("SkyMC Studio", sw / 2.0 - u * 1.8, sh / 2.0 + u * 1.5, u * 0.8, SKYBLUE);
             next_frame().await;
@@ -130,23 +212,37 @@ async fn main() {
         }
 
         if page == Page::Projects {
-            label("AETHERION ENGINE", u, u * 1.3, u, SKYBLUE);
-            label("Projects", u, u * 2.4, u * 0.8, GRAY);
-            for (i, p) in list.iter().enumerate().take(9) {
-                if button(u, u * (3.0 + i as f32 * 1.15), sw * 0.65, u * 1.1, p, picked == Some(i)) {
-                    picked = Some(i);
-                    confirm = false;
-                }
-            }
-            if list.is_empty() { label("No projects yet. Tap NEW.", u, u * 4.0, u * 0.7, GRAY); }
-            let x = sw * 0.72;
-            let bw = sw * 0.24;
-            if button(x, u * 3.0, bw, u * 1.6, "+ NEW", false) {
+            draw_rectangle(0.0, 0.0, sw, u * 2.4, PANEL);
+            draw_logo(u * 0.4, u * 0.2, u * 2.0);
+            label("AETHERION ENGINE", u * 2.8, u * 1.25, u, GOLD);
+            label("SkyMC Studio  |  Your projects", u * 2.8, u * 2.05, u * 0.6, GRAY);
+            if button(sw - u * 5.5, u * 0.4, u * 5.0, u * 1.6, "+ NEW GAME", true) {
                 name.clear();
                 page = Page::NewProject;
             }
+            let (cw, ch) = (sw / 4.0, u * 4.4);
+            for (i, p) in list.iter().enumerate().skip(first).take(8) {
+                let n = i - first;
+                let r = Rect::new((n % 4) as f32 * cw + 8.0, u * 2.7 + (n / 4) as f32 * ch, cw - 16.0, ch - 12.0);
+                round(r, if picked == Some(i) { ACCENT } else { BTN });
+                let l = previews.entry(p.clone()).or_insert_with(|| Level::from_text(&std::fs::read_to_string(file(p)).unwrap_or_default()));
+                let s = (r.w - 16.0) / 24.0;
+                let sky = Rect::new(r.x + 8.0, r.y + 8.0, r.w - 16.0, r.h - u * 1.3);
+                draw_rectangle(sky.x, sky.y, sky.w, sky.h, PANEL);
+                for (&(x, y), &k) in &l.cells {
+                    let at = vec2(sky.x + x as f32 * s, sky.y + sky.h - (18 - y) as f32 * s);
+                    if x >= 0 && x < 24 && at.y >= sky.y && at.y + s <= sky.bottom() { draw_rectangle(at.x, at.y, s, s, color(k)); }
+                }
+                label(p, r.x + 12.0, r.bottom() - u * 0.35, u * 0.7, WHITE);
+                if is_mouse_button_pressed(MouseButton::Left) && r.contains(mouse) { picked = Some(i); confirm = false; }
+            }
+            if list.is_empty() { label("No games yet. Tap + NEW GAME", u, u * 5.0, u * 0.8, GRAY); }
+            let y = sh - u * 1.8;
+            if list.len() > 8 && button(sw - u * 4.0, y, u * 3.6, u * 1.6, "MORE >", false) {
+                first = if first + 8 < list.len() { first + 8 } else { 0 };
+            }
             if let Some(p) = picked.and_then(|i| list.get(i)).cloned() {
-                if button(x, u * 4.8, bw, u * 1.6, "OPEN", true) {
+                if button(u * 0.3, y, u * 4.0, u * 1.6, "OPEN", true) {
                     if let Ok(t) = std::fs::read_to_string(file(&p)) {
                         level = Level::from_text(&t);
                         name = p.clone();
@@ -154,20 +250,23 @@ async fn main() {
                         cam = vec2(0.0, 5.0);
                         status = "";
                         page = Page::Editor;
+                        previews.clear();
                     }
                 }
-                if button(x, u * 8.4, bw, u * 1.6, "DUPLICATE", false) {
+                if button(u * 4.5, y, u * 4.0, u * 1.6, "DUPLICATE", false) {
                     let copy = format!("{p} COPY");
                     if !list.contains(&copy) && std::fs::copy(file(&p), file(&copy)).is_ok() {
                         list = projects();
                         picked = None;
                     }
                 }
-                if button(x, u * 6.6, bw, u * 1.6, if confirm { "SURE?" } else { "DELETE" }, false) {
+                if button(u * 8.7, y, u * 4.0, u * 1.6, if confirm { "SURE?" } else { "DELETE" }, false) {
                     if confirm {
                         let _ = std::fs::remove_file(file(&p));
+                        previews.clear();
                         list = projects();
                         picked = None;
+                        first = 0;
                     }
                     confirm = !confirm;
                 }
@@ -214,7 +313,9 @@ async fn main() {
             }
             let pl = &mut g.scene.entities[0];
             pl.vx = dir * g.speed as f32;
-            if jump && pl.vy == 0.0 { pl.vy = -(g.jump as f32); }
+            let jumped = jump && pl.vy == 0.0;
+            if jumped { pl.vy = -(g.jump as f32); }
+            if jumped { fire(g, &level, 2, 1); }
             for (i, d) in g.dirs.iter().enumerate() { g.scene.entities[i + 1].vx = *d * 2.0; }
             g.scene.step(get_frame_time().min(1.0 / 30.0));
             for (i, d) in g.dirs.iter_mut().enumerate() {
@@ -225,8 +326,7 @@ async fn main() {
             let before = g.coins.len();
             g.coins.retain(|c| !touching(*c));
             let taken = (before - g.coins.len()) as i32;
-            if level.coin_rule == 1 { g.speed += taken; }
-            if level.coin_rule == 2 { g.jump += taken; }
+            fire(g, &level, 1, taken);
             if level.stomp == 1 && p.vy > 0.0 {
                 let found = (0..g.dirs.len()).find(|&i| {
                     let e = &g.scene.entities[i + 1];
@@ -236,10 +336,18 @@ async fn main() {
                     g.dirs.remove(i);
                     g.scene.entities.remove(i + 1);
                     g.scene.entities[0].vy = -10.0;
+                    fire(g, &level, 3, 1);
                 }
             }
-            let hit = g.scene.entities[1..=g.dirs.len()].iter().any(|e| p.overlaps(e));
-            let won = g.coins.is_empty() && level.cells_of(Kind::Goal).any(touching);
+            g.time += get_frame_time();
+            let had = g.keys.len();
+            g.keys.retain(|c| !touching(*c));
+            if had > 0 && g.keys.is_empty() { g.scene.entities.retain(|e| e.name != "door"); }
+            if p.vy >= 0.0 && level.cells_of(Kind::Spring).any(touching) { g.scene.entities[0].vy = -22.0; }
+            if let Some(c) = level.cells_of(Kind::Check).find(|c| touching(*c)) { g.respawn = Some(c); }
+            let spiked = level.cells_of(Kind::Spike).any(touching);
+            let hit = spiked || g.scene.entities[1..=g.dirs.len()].iter().any(|e| p.overlaps(e));
+            let won = g.win || (g.coins.is_empty() && level.cells_of(Kind::Goal).any(touching));
 
             let off = vec2((p.x - sw / z / 2.0).max(0.0), p.y - 9.0);
             let at = |x: f32, y: f32| ((x - off.x) * z, (y - off.y) * z);
@@ -247,12 +355,18 @@ async fn main() {
                 let (a, b) = at(x as f32, y as f32);
                 draw_cell(Kind::Goal, a, b, z);
             }
+            for (&(x, y), &k) in &level.cells {
+                if matches!(k, Kind::Spike | Kind::Spring | Kind::Check) || (k == Kind::Key && g.keys.contains(&(x, y))) {
+                    let (a, b) = at(x as f32, y as f32);
+                    draw_cell(k, a, b, z);
+                }
+            }
             for &(x, y) in &g.coins {
                 let (a, b) = at(x as f32, y as f32);
                 draw_cell(Kind::Coin, a, b, z);
             }
             for e in &g.scene.entities {
-                let k = match e.name.as_str() { "player" => Kind::Player, "enemy" => Kind::Enemy, _ => Kind::Block };
+                let k = match e.name.as_str() { "door" => Kind::Door, "player" => Kind::Player, "enemy" => Kind::Enemy, _ => Kind::Block };
                 let (a, b) = at(e.x, e.y);
                 draw_cell(k, a, b, z);
             }
@@ -260,11 +374,31 @@ async fn main() {
                 draw_rectangle(sw * x, sh - u * 3.0, sw * 0.16, u * 2.5, Color::new(1.0, 1.0, 1.0, 0.12));
                 label(s, sw * x + u, sh - u * 1.5, u, WHITE);
             }
-            label(&format!("Coins left: {}", g.coins.len()), u, u, u * 0.8, SKYBLUE);
+            if level.ui & 1 != 0 { label(&format!("Coins left: {}", g.coins.len()), u, u, u * 0.8, SKYBLUE); }
+            if level.ui & 2 != 0 { label(&format!("Time {}", g.time as i32), u, u * 2.0, u * 0.8, WHITE); }
+            if level.ui & 4 != 0 { label(&name, sw / 2.0 - u * 2.0, u, u * 0.9, GOLD); }
             let stop = button(sw - u * 4.0, 0.0, u * 4.0, u * 1.5, "STOP", true);
-            if won { status = "YOU WIN!"; } else if hit || p.y > 40.0 { *g = Game::new(&level); }
+            if won { status = "YOU WIN!"; } else if hit || p.y > 40.0 {
+                if let Some((x, y)) = g.respawn {
+                    let pl = &mut g.scene.entities[0];
+                    (pl.x, pl.y, pl.vy) = (x as f32, y as f32, 0.0);
+                } else {
+                    *g = Game::new(&level);
+                }
+            }
             if stop || won { game = None; }
         } else {
+            // Remember each finished change, for undo and redo
+            if history_of != name {
+                history_of = name.clone();
+                current = level.clone();
+                history.clear();
+                redo.clear();
+            } else if level != current && !is_mouse_button_down(MouseButton::Left) {
+                history.push(std::mem::replace(&mut current, level.clone()));
+                if history.len() > 50 { history.remove(0); }
+                redo.clear();
+            }
             let (left, right, top, bottom) = (sw * 0.19, sw * 0.77, u * 1.5, sh - u * 1.5);
             let view = Rect::new(left, top, right - left, bottom - top);
             let z = u * zoom;
@@ -299,7 +433,7 @@ async fn main() {
                 pinch = None;
             }
             let z = u * zoom;
-            if !gesture && view.contains(mouse) && !on_zoom && is_mouse_button_down(MouseButton::Left) {
+            if !scripting && !gesture && view.contains(mouse) && !on_zoom && is_mouse_button_down(MouseButton::Left) {
                 let w = (mouse - vec2(left, top)) / z + cam;
                 let cell = (w.x.floor() as i32, w.y.floor() as i32);
                 if tool == 0 && is_mouse_button_pressed(MouseButton::Left) {
@@ -338,21 +472,42 @@ async fn main() {
             draw_rectangle(0.0, bottom, sw, sh - bottom, PANEL);
             draw_rectangle(0.0, top, left - 3.0, bottom - top, PANEL);
             draw_rectangle(right + 3.0, top, sw - right, bottom - top, PANEL);
-            if button(right - u * 3.2, top, u * 1.6, u * 1.4, "-", false) { zoom = (zoom - 0.2).max(0.4); }
-            if button(right - u * 1.6, top, u * 1.6, u * 1.4, "+", false) { zoom = (zoom + 0.2).min(2.0); }
+            if !scripting && button(right - u * 3.2, top, u * 1.6, u * 1.4, "-", false) { zoom = (zoom - 0.2).max(0.4); }
+            if !scripting && button(right - u * 1.6, top, u * 1.6, u * 1.4, "+", false) { zoom = (zoom + 0.2).min(2.0); }
 
-            if button(0.0, 0.0, left, top, "< PROJECTS", false) {
+            if button(0.0, 0.0, left, top, "      PROJECTS", false) {
                 save(&name, &level);
                 page = Page::Projects;
             }
-            for (i, t) in ["SELECT", "PAINT", "ERASE", "HAND"].iter().enumerate() {
+            draw_logo(u * 0.25, u * 0.15, u * 1.2);
+            for (i, t) in ["    SELECT", "    PAINT", "    ERASE", "    HAND"].iter().enumerate() {
                 if button(left + i as f32 * u * 2.6, 0.0, u * 2.6, top, t, tool == i) { tool = i; }
+                icon(i, left + i as f32 * u * 2.6 + u * 0.25, u * 0.5, u * 0.45);
             }
-            label(&format!("{name}  {status}"), left + u * 10.8, u, u * 0.55, GRAY);
-            if button(sw - u * 6.0, 0.0, u * 3.0, top, "SAVE", false) {
+            label(&format!("{name}  {status}"), left + 10.0, bottom - 10.0, u * 0.55, GRAY);
+            let ux = left + u * 10.6;
+            if button(ux, 0.0, u * 2.4, top, "    UNDO", false) {
+                if let Some(old) = history.pop() {
+                    redo.push(std::mem::replace(&mut current, old.clone()));
+                    level = old;
+                    status = "Undone";
+                }
+            }
+            if button(ux + u * 2.4, 0.0, u * 2.4, top, "    REDO", false) {
+                if let Some(next) = redo.pop() {
+                    history.push(std::mem::replace(&mut current, next.clone()));
+                    level = next;
+                    status = "Redone";
+                }
+            }
+            icon(4, ux + u * 0.25, u * 0.5, u * 0.45);
+            icon(5, ux + u * 2.65, u * 0.5, u * 0.45);
+            if button(sw - u * 6.0, 0.0, u * 3.0, top, "    SAVE", false) {
                 status = if save(&name, &level) { "Saved" } else { "Save failed" };
             }
-            if button(sw - u * 3.0, 0.0, u * 3.0, top, "PLAY", true) { game = Some(Game::new(&level)); }
+            if button(sw - u * 3.0, 0.0, u * 3.0, top, "    PLAY", true) { game = Some(Game::new(&level)); }
+            icon(6, sw - u * 5.7, u * 0.5, u * 0.45);
+            icon(7, sw - u * 2.7, u * 0.5, u * 0.45);
 
             label("SCENE", u * 0.3, top + u * 0.8, u * 0.7, SKYBLUE);
             let items: Vec<_> = level.cells.iter().filter(|(_, k)| **k != Kind::Block).map(|(c, k)| (*c, *k)).collect();
@@ -389,20 +544,48 @@ async fn main() {
                 if button(x, row(1.0), w, u * 1.2, &format!("JUMP {}", level.jump), false) {
                     level.jump = if level.jump >= 19 { 11 } else { level.jump + 2 };
                 }
-                let rule = ["COIN: -", "COIN: SPEED", "COIN: JUMP"][level.coin_rule.clamp(0, 2) as usize];
-                if button(x, row(2.0), w, u * 1.2, rule, false) { level.coin_rule = (level.coin_rule + 1) % 3; }
+                let title = format!("SCRIPTS ({})", level.rules.len());
+                if button(x, row(2.0), w, u * 1.2, &title, scripting) { scripting = !scripting; }
+                label("GAME UI", x + u * 0.3, row(4.0) + u * 0.8, u * 0.6, SKYBLUE);
+                for (i, (bit, text)) in [(1, "COINS"), (2, "TIMER"), (4, "TITLE")].iter().enumerate() {
+                    if button(x, row(4.8 + i as f32 * 0.9), w, u * 1.1, text, level.ui & bit != 0) { level.ui ^= bit; status = "Not saved"; }
+                }
                 if button(x, row(3.0), w, u * 1.2, "STOMP", level.stomp == 1) { level.stomp = 1 - level.stomp; }
             }
 
+            if scripting {
+                draw_rectangle(view.x, view.y, view.w, view.h, PANEL);
+                label("SCRIPT BLOCKS", view.x + u * 0.5, view.y + u, u * 0.8, GOLD);
+                let mut removed = None;
+                for (i, rule) in level.rules.iter_mut().enumerate() {
+                    let y = view.y + u * (1.5 + i as f32 * 1.35);
+                    let bw = view.w * 0.38;
+                    let when = format!("WHEN {}", EVENTS[rule.0.clamp(0, 3) as usize]);
+                    let act = format!("DO {}", ACTIONS[rule.1.clamp(0, 5) as usize]);
+                    if button(view.x + u * 0.3, y, bw, u * 1.25, &when, true) { rule.0 = (rule.0 + 1) % 4; status = "Not saved"; }
+                    if button(view.x + u * 0.3 + bw, y, view.w * 0.44, u * 1.25, &act, false) { rule.1 = (rule.1 + 1) % 6; status = "Not saved"; }
+                    if button(view.right() - u * 1.6, y, u * 1.4, u * 1.25, "X", false) { removed = Some(i); }
+                }
+                if let Some(i) = removed { level.rules.remove(i); }
+                let y = view.bottom() - u * 1.6;
+                if level.rules.len() < 6 && button(view.x + u * 0.3, y, view.w * 0.5, u * 1.4, "+ ADD BLOCK", false) {
+                    level.rules.push((1, 0));
+                    status = "Not saved";
+                }
+                if button(view.right() - u * 4.3, y, u * 4.0, u * 1.4, "CLOSE", true) { scripting = false; }
+            }
+
             for (i, k) in Kind::ALL.iter().enumerate() {
-                let bx = left + i as f32 * u * 3.0;
-                if button(bx, bottom, u * 3.0, sh - bottom, k.name(), kind == *k) {
+                let bw = sw / 10.0;
+                let bx = i as f32 * bw;
+                if button(bx, bottom, bw, sh - bottom, k.name(), kind == *k) {
                     kind = *k;
                     tool = 1;
                 }
-                draw_rectangle(bx + u * 2.4, bottom + 6.0, u * 0.4, u * 0.4, color(*k));
+                draw_cell(*k, bx + bw - u * 0.75, bottom + 8.0, u * 0.55);
             }
         }
+        if page != Page::Editor { history_of.clear(); }
         next_frame().await
     }
 }

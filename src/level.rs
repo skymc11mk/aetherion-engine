@@ -9,10 +9,18 @@ pub enum Kind {
     Coin,
     Enemy,
     Goal,
+    Spike,
+    Spring,
+    Key,
+    Door,
+    Check,
 }
 
 impl Kind {
-    pub const ALL: [Kind; 5] = [Kind::Block, Kind::Player, Kind::Coin, Kind::Enemy, Kind::Goal];
+    pub const ALL: [Kind; 10] = [
+        Kind::Block, Kind::Player, Kind::Coin, Kind::Enemy, Kind::Goal,
+        Kind::Spike, Kind::Spring, Kind::Key, Kind::Door, Kind::Check,
+    ];
 
     pub fn name(self) -> &'static str {
         match self {
@@ -21,6 +29,11 @@ impl Kind {
             Kind::Coin => "coin",
             Kind::Enemy => "enemy",
             Kind::Goal => "goal",
+            Kind::Spike => "spike",
+            Kind::Spring => "spring",
+            Kind::Key => "key",
+            Kind::Door => "door",
+            Kind::Check => "flag",
         }
     }
 }
@@ -34,13 +47,17 @@ pub struct Level {
     pub coin_rule: i32,
     /// Rule: 1 means landing on an enemy removes it
     pub stomp: i32,
+    /// Game HUD bits: 1 coins, 2 timer, 4 title
+    pub ui: i32,
+    /// Script blocks as (event, action)
+    pub rules: Vec<(i32, i32)>,
 }
 
 impl Default for Level {
     fn default() -> Self {
         let mut cells: BTreeMap<_, _> = (0..40).map(|x| ((x, 16), Kind::Block)).collect();
         cells.insert((2, 15), Kind::Player);
-        Self { cells, speed: 5, jump: 15, coin_rule: 0, stomp: 0 }
+        Self { cells, speed: 5, jump: 15, coin_rule: 0, stomp: 0, rules: Vec::new(), ui: 3 }
     }
 }
 
@@ -75,6 +92,10 @@ impl Level {
             "speed {}\njump {}\ncoin {}\nstomp {}\n",
             self.speed, self.jump, self.coin_rule, self.stomp
         );
+        s.push_str(&format!("ui {}\n", self.ui));
+        for (e, a) in &self.rules {
+            s.push_str(&format!("rule {e} {a}\n"));
+        }
         for ((x, y), k) in &self.cells {
             s.push_str(&format!("{} {x} {y}\n", k.name()));
         }
@@ -82,7 +103,7 @@ impl Level {
     }
 
     pub fn from_text(text: &str) -> Self {
-        let mut level = Self { cells: BTreeMap::new(), speed: 5, jump: 15, coin_rule: 0, stomp: 0 };
+        let mut level = Self { cells: BTreeMap::new(), speed: 5, jump: 15, coin_rule: 0, stomp: 0, rules: Vec::new(), ui: 3 };
         for line in text.lines() {
             let mut p = line.split_whitespace();
             let word = p.next().unwrap_or("");
@@ -92,7 +113,9 @@ impl Level {
                 ("speed", Some(v), _) => level.speed = v,
                 ("coin", Some(v), None) => level.coin_rule = v,
                 ("stomp", Some(v), None) => level.stomp = v,
+                ("ui", Some(v), None) => level.ui = v,
                 ("jump", Some(v), _) => level.jump = v,
+                ("rule", Some(e), Some(a)) => level.rules.push((e, a)),
                 (_, Some(x), Some(y)) => {
                     if let Some(k) = Kind::ALL.iter().find(|k| k.name() == word) {
                         level.cells.insert((x, y), *k);
@@ -100,6 +123,11 @@ impl Level {
                 }
                 _ => {}
             }
+        }
+        // Projects from the old coin button become a script block
+        if level.coin_rule > 0 && level.rules.is_empty() {
+            level.rules.push((1, if level.coin_rule == 1 { 0 } else { 2 }));
+            level.coin_rule = 0;
         }
         level
     }
@@ -113,6 +141,7 @@ impl Level {
         scene.entities.push(make("player", self.spawn(), false));
         scene.entities.extend(self.cells_of(Kind::Enemy).map(|c| make("enemy", c, false)));
         scene.entities.extend(self.cells_of(Kind::Block).map(|c| make("block", c, true)));
+        scene.entities.extend(self.cells_of(Kind::Door).map(|c| make("door", c, true)));
         scene
     }
 }
