@@ -1,56 +1,109 @@
-//! A level is a grid of blocks plus the player's start cell.
+//! A level: a grid of objects plus the player's settings.
 use crate::{Entity, Scene};
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
+
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum Kind {
+    Block,
+    Player,
+    Coin,
+    Enemy,
+    Goal,
+}
+
+impl Kind {
+    pub const ALL: [Kind; 5] = [Kind::Block, Kind::Player, Kind::Coin, Kind::Enemy, Kind::Goal];
+
+    pub fn name(self) -> &'static str {
+        match self {
+            Kind::Block => "block",
+            Kind::Player => "player",
+            Kind::Coin => "coin",
+            Kind::Enemy => "enemy",
+            Kind::Goal => "goal",
+        }
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Level {
-    pub spawn: (i32, i32),
-    pub blocks: BTreeSet<(i32, i32)>,
+    pub cells: BTreeMap<(i32, i32), Kind>,
+    pub speed: i32,
+    pub jump: i32,
 }
 
 impl Default for Level {
     fn default() -> Self {
-        Self { spawn: (4, 10), blocks: (0..10).map(|x| (x, 16)).collect() }
+        let mut cells: BTreeMap<_, _> = (0..40).map(|x| ((x, 16), Kind::Block)).collect();
+        cells.insert((2, 15), Kind::Player);
+        Self { cells, speed: 5, jump: 15 }
     }
 }
 
 impl Level {
+    pub fn spawn(&self) -> (i32, i32) {
+        self.cells.iter().find(|(_, k)| **k == Kind::Player).map_or((2, 10), |(c, _)| *c)
+    }
+
+    pub fn cells_of(&self, kind: Kind) -> impl Iterator<Item = (i32, i32)> + '_ {
+        self.cells.iter().filter(move |(_, k)| **k == kind).map(|(c, _)| *c)
+    }
+
+    /// Tapping the same kind removes it. There is only one player.
+    pub fn toggle(&mut self, cell: (i32, i32), kind: Kind) {
+        if self.cells.get(&cell) == Some(&kind) {
+            if kind != Kind::Player {
+                self.cells.remove(&cell);
+            }
+            return;
+        }
+        if self.cells.get(&cell) == Some(&Kind::Player) {
+            return;
+        }
+        if kind == Kind::Player {
+            self.cells.retain(|_, k| *k != Kind::Player);
+        }
+        self.cells.insert(cell, kind);
+    }
+
     pub fn to_text(&self) -> String {
-        let mut s = format!("player {} {}\n", self.spawn.0, self.spawn.1);
-        for (x, y) in &self.blocks {
-            s.push_str(&format!("block {x} {y}\n"));
+        let mut s = format!("speed {}\njump {}\n", self.speed, self.jump);
+        for ((x, y), k) in &self.cells {
+            s.push_str(&format!("{} {x} {y}\n", k.name()));
         }
         s
     }
 
     pub fn from_text(text: &str) -> Self {
-        let mut level = Self { spawn: (4, 10), blocks: BTreeSet::new() };
+        let mut level = Self { cells: BTreeMap::new(), speed: 5, jump: 15 };
         for line in text.lines() {
             let mut p = line.split_whitespace();
-            let kind = p.next();
-            let x = p.next().and_then(|v| v.parse().ok());
-            let y = p.next().and_then(|v| v.parse().ok());
-            if let (Some(x), Some(y)) = (x, y) {
-                match kind {
-                    Some("player") => level.spawn = (x, y),
-                    Some("block") => {
-                        level.blocks.insert((x, y));
+            let word = p.next().unwrap_or("");
+            let a: Option<i32> = p.next().and_then(|v| v.parse().ok());
+            let b: Option<i32> = p.next().and_then(|v| v.parse().ok());
+            match (word, a, b) {
+                ("speed", Some(v), _) => level.speed = v,
+                ("jump", Some(v), _) => level.jump = v,
+                (_, Some(x), Some(y)) => {
+                    if let Some(k) = Kind::ALL.iter().find(|k| k.name() == word) {
+                        level.cells.insert((x, y), *k);
                     }
-                    _ => {}
                 }
+                _ => {}
             }
         }
         level
     }
 
-    /// The player is always the first entity.
+    /// Entity 0 is the player, followed by the enemies, then the blocks.
     pub fn scene(&self) -> Scene {
         let mut scene = Scene { gravity: 30.0, ..Default::default() };
-        let (px, py) = self.spawn;
-        scene.entities.push(Entity::new("player", px as f32, py as f32, 1.0, 1.0, false));
-        for &(x, y) in &self.blocks {
-            scene.entities.push(Entity::new("block", x as f32, y as f32, 1.0, 1.0, true));
-        }
+        let make = |name: &str, (x, y): (i32, i32), fixed| {
+            Entity::new(name, x as f32, y as f32, 1.0, 1.0, fixed)
+        };
+        scene.entities.push(make("player", self.spawn(), false));
+        scene.entities.extend(self.cells_of(Kind::Enemy).map(|c| make("enemy", c, false)));
+        scene.entities.extend(self.cells_of(Kind::Block).map(|c| make("block", c, true)));
         scene
     }
 }
@@ -61,7 +114,8 @@ mod tests {
 
     #[test]
     fn save_and_load() {
-        let level = Level::default();
+        let mut level = Level::default();
+        level.toggle((5, 5), Kind::Coin);
         assert_eq!(Level::from_text(&level.to_text()), level);
     }
 }

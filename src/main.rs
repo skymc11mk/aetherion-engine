@@ -1,4 +1,4 @@
-use aetherion_engine::{level::Level, Scene};
+use aetherion_engine::{level::{Kind, Level}, Entity, Scene};
 use macroquad::prelude::*;
 
 #[cfg(target_os = "android")]
@@ -6,11 +6,46 @@ const DIR: &str = "/data/data/com.skymc.aetherion/files";
 #[cfg(not(target_os = "android"))]
 const DIR: &str = ".";
 
-fn button(i: usize, label: &str, active: bool) -> bool {
+struct Game {
+    scene: Scene,
+    coins: Vec<(i32, i32)>,
+    dirs: Vec<f32>,
+}
+
+impl Game {
+    fn new(level: &Level) -> Self {
+        Self {
+            scene: level.scene(),
+            coins: level.cells_of(Kind::Coin).collect(),
+            dirs: level.cells_of(Kind::Enemy).map(|_| -1.0).collect(),
+        }
+    }
+}
+
+fn color(k: Kind) -> Color {
+    match k {
+        Kind::Block => GRAY,
+        Kind::Player => GOLD,
+        Kind::Coin => YELLOW,
+        Kind::Enemy => RED,
+        Kind::Goal => GREEN,
+    }
+}
+
+fn draw_cell(k: Kind, x: f32, y: f32, u: f32) {
+    if k == Kind::Coin {
+        draw_circle(x + u / 2.0, y + u / 2.0, u * 0.3, color(k));
+    } else {
+        draw_rectangle(x, y, u, u, color(k));
+    }
+}
+
+fn button(col: usize, row: usize, label: &str, active: bool) -> bool {
     let w = screen_width() / 4.0;
-    let r = Rect::new(i as f32 * w + 4.0, 50.0, w - 8.0, w * 0.55);
+    let h = w * 0.5;
+    let r = Rect::new(col as f32 * w + 4.0, 50.0 + row as f32 * (h + 6.0), w - 8.0, h);
     draw_rectangle(r.x, r.y, r.w, r.h, if active { ORANGE } else { DARKGRAY });
-    draw_text(label, r.x + 12.0, r.y + r.h * 0.62, w * 0.22, WHITE);
+    draw_text(label, r.x + 10.0, r.y + r.h * 0.65, w * 0.2, WHITE);
     is_mouse_button_pressed(MouseButton::Left) && r.contains(mouse_position().into())
 }
 
@@ -20,16 +55,18 @@ async fn main() {
     let mut level = std::fs::read_to_string(&path)
         .map(|t| Level::from_text(&t))
         .unwrap_or_default();
-    let mut playing: Option<Scene> = None;
-    let mut place_player = false;
-    let mut message = "Tap the grid to add or remove blocks";
+    let mut game: Option<Game> = None;
+    let mut tool = 0;
+    let mut cam = 0.0_f32;
+    let mut confirm_clear = false;
+    let mut message = String::from("Tap the grid to build");
 
     loop {
-        let unit = screen_width() / 10.0;
-        let top = 50.0 + screen_width() / 4.0 * 0.55 + 10.0;
+        let u = screen_width() / 10.0;
+        let top = 50.0 + screen_width() / 4.0 + 16.0;
         clear_background(Color::from_rgba(12, 12, 28, 255));
 
-        if let Some(scene) = &mut playing {
+        if let Some(g) = &mut game {
             let (mut dir, mut jump) = (0.0, false);
             for t in touches() {
                 if t.position.y < top {
@@ -41,63 +78,109 @@ async fn main() {
                     dir = 1.0;
                 }
             }
-            let p = &mut scene.entities[0];
-            p.vx = dir * 5.0;
+            let p = &mut g.scene.entities[0];
+            p.vx = dir * level.speed as f32;
             if jump && p.vy == 0.0 {
-                p.vy = -15.0;
+                p.vy = -(level.jump as f32);
             }
-            scene.step(get_frame_time().min(1.0 / 30.0));
-            let p = &mut scene.entities[0];
-            if p.y > 40.0 {
-                (p.x, p.y, p.vy) = (level.spawn.0 as f32, level.spawn.1 as f32, 0.0);
+            for (i, d) in g.dirs.iter().enumerate() {
+                g.scene.entities[i + 1].vx = *d * 2.0;
             }
-            for e in &scene.entities {
-                let color = if e.is_static { GRAY } else { GOLD };
-                draw_rectangle(e.x * unit, e.y * unit, e.w * unit, e.h * unit, color);
+            g.scene.step(get_frame_time().min(1.0 / 30.0));
+            for (i, d) in g.dirs.iter_mut().enumerate() {
+                if g.scene.entities[i + 1].vx == 0.0 {
+                    *d = -*d;
+                }
+            }
+
+            let p: Entity = g.scene.entities[0].clone();
+            let touching = |(x, y): (i32, i32)| {
+                (p.x - x as f32).abs() < 0.8 && (p.y - y as f32).abs() < 0.8
+            };
+            g.coins.retain(|c| !touching(*c));
+            let hit = g.scene.entities[1..=g.dirs.len()].iter().any(|e| p.overlaps(e));
+            let won = g.coins.is_empty() && level.cells_of(Kind::Goal).any(touching);
+            message = format!("Coins left: {}", g.coins.len());
+
+            cam = (p.x - 4.5).max(0.0);
+            for (x, y) in level.cells_of(Kind::Goal) {
+                draw_cell(Kind::Goal, (x as f32 - cam) * u, y as f32 * u, u);
+            }
+            for &(x, y) in &g.coins {
+                draw_cell(Kind::Coin, (x as f32 - cam) * u, y as f32 * u, u);
+            }
+            for e in &g.scene.entities {
+                let k = match e.name.as_str() {
+                    "player" => Kind::Player,
+                    "enemy" => Kind::Enemy,
+                    _ => Kind::Block,
+                };
+                draw_cell(k, (e.x - cam) * u, e.y * u, u);
+            }
+
+            if won {
+                message = String::from("YOU WIN!");
+                game = None;
+                cam = 0.0;
+            } else if hit || p.y > 40.0 {
+                *g = Game::new(&level);
             }
         } else {
             let (mx, my) = mouse_position();
             if is_mouse_button_pressed(MouseButton::Left) && my > top {
-                let cell = ((mx / unit).floor() as i32, (my / unit).floor() as i32);
-                if place_player {
-                    level.blocks.remove(&cell);
-                    level.spawn = cell;
-                } else if cell != level.spawn && !level.blocks.remove(&cell) {
-                    level.blocks.insert(cell);
-                }
-                message = "Not saved yet";
+                let cell = ((mx / u + cam).floor() as i32, (my / u).floor() as i32);
+                level.toggle(cell, Kind::ALL[tool]);
+                confirm_clear = false;
+                message = String::from("Not saved yet");
             }
-            for i in 0..=10 {
-                draw_line(i as f32 * unit, 0.0, i as f32 * unit, screen_height(), 1.0, DARKGRAY);
+            let off = cam.fract() * u;
+            for i in 0..=11 {
+                let x = i as f32 * u - off;
+                draw_line(x, 0.0, x, screen_height(), 1.0, DARKGRAY);
             }
-            for j in 0..(screen_height() / unit) as i32 + 1 {
-                draw_line(0.0, j as f32 * unit, screen_width(), j as f32 * unit, 1.0, DARKGRAY);
+            for j in 0..(screen_height() / u) as i32 + 1 {
+                draw_line(0.0, j as f32 * u, screen_width(), j as f32 * u, 1.0, DARKGRAY);
             }
-            for &(x, y) in &level.blocks {
-                draw_rectangle(x as f32 * unit, y as f32 * unit, unit, unit, GRAY);
+            for (&(x, y), &k) in &level.cells {
+                draw_cell(k, (x as f32 - cam) * u, y as f32 * u, u);
             }
-            let (x, y) = level.spawn;
-            draw_rectangle(x as f32 * unit, y as f32 * unit, unit, unit, GOLD);
         }
 
-        let running = playing.is_some();
-        if button(0, if running { "STOP" } else { "PLAY" }, running) {
-            playing = if running { None } else { Some(level.scene()) };
+        draw_rectangle(0.0, screen_height() - u, screen_width(), u, BLACK);
+        draw_text(&message, 10.0, screen_height() - u * 0.3, u * 0.45, SKYBLUE);
+
+        let running = game.is_some();
+        if button(0, 0, if running { "STOP" } else { "PLAY" }, running) {
+            game = if running { None } else { Some(Game::new(&level)) };
+            cam = 0.0;
         }
         if !running {
-            if button(1, if place_player { "PLAYER" } else { "BLOCK" }, place_player) {
-                place_player = !place_player;
+            if button(1, 0, Kind::ALL[tool].name(), true) {
+                tool = (tool + 1) % Kind::ALL.len();
             }
-            if button(2, "SAVE", false) {
+            if button(2, 0, "SAVE", false) {
                 let ok = std::fs::create_dir_all(DIR).is_ok()
                     && std::fs::write(&path, level.to_text()).is_ok();
-                message = if ok { "Saved" } else { "Save failed" };
+                message = String::from(if ok { "Saved" } else { "Save failed" });
             }
-            if button(3, "CLEAR", false) {
-                level.blocks.clear();
-                message = "Cleared";
+            if button(3, 0, if confirm_clear { "SURE?" } else { "CLEAR" }, confirm_clear) {
+                if confirm_clear {
+                    level.cells.clear();
+                }
+                confirm_clear = !confirm_clear;
             }
-            draw_text(message, 10.0, screen_height() - 20.0, unit * 0.45, SKYBLUE);
+            if button(0, 1, "<", false) {
+                cam = (cam - 5.0).max(0.0);
+            }
+            if button(1, 1, ">", false) {
+                cam += 5.0;
+            }
+            if button(2, 1, &format!("SPD {}", level.speed), false) {
+                level.speed = if level.speed >= 9 { 3 } else { level.speed + 1 };
+            }
+            if button(3, 1, &format!("JMP {}", level.jump), false) {
+                level.jump = if level.jump >= 19 { 11 } else { level.jump + 2 };
+            }
         }
         next_frame().await
     }

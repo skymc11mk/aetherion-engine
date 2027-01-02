@@ -5,9 +5,13 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with:
+          path: .android-key
+          key: debug-keystore-v1
       - name: Build APK with a new Rust
         run: |
-          docker run --rm -v "$PWD":/root/src -w /root/src notfl3/cargo-apk bash -c '
+          docker run --rm -v "$PWD":/root/src -v "$PWD/.android-key":/root/.android -w /root/src notfl3/cargo-apk bash -c '
             set -e
             command -v zip || pacman -Sy --noconfirm zip || (apt-get update && apt-get install -y zip)
             rustup toolchain install stable --profile minimal
